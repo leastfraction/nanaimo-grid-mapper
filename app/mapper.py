@@ -33,6 +33,7 @@ from app.geo import (
     format_metres_feet,
     utm_to_latlon,
 )
+from app.editor import ProjectEditor
 from app.grid import (
     DEFAULT_CELL_SIZE_M,
     hex_corners,
@@ -170,6 +171,7 @@ class MapperApp:
         self.root.after(REDRAW_MS, self._poll_loads)
 
         self._build_ui()
+        self.editor = ProjectEditor(self)
         if tiles_folder:
             self.open_tiles(tiles_folder)
 
@@ -181,6 +183,7 @@ class MapperApp:
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.root.destroy)
         menubar.add_cascade(label="File", menu=file_menu)
+        self.file_menu = file_menu
         view_menu = tk.Menu(menubar, tearoff=0)
         view_menu.add_command(label="Fit all imagery", command=self.fit_all)
         view_menu.add_checkbutton(label="Show grid", variable=self.grid_visible, command=self.redraw)
@@ -266,6 +269,8 @@ class MapperApp:
             self._load_done.put(key)
 
     def _poll_loads(self) -> None:
+        if not self.root.winfo_exists():
+            return
         loaded = False
         while True:
             try:
@@ -296,7 +301,15 @@ class MapperApp:
         return None
 
     def close_app(self) -> None:
+        if getattr(self, "editor", None):
+            self.editor.save_now()
         self._load_requests.put(None)
+        for job in (self._redraw_job, self._wheel_job, self._status_job):
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except tk.TclError:
+                    pass
         self.root.destroy()
 
     def choose_tiles(self) -> None:
@@ -435,7 +448,8 @@ class MapperApp:
             self.redraw()
             return
         if self.drag_start and not self.panning and event.num == 1:
-            self.select_focus_at(event.x, event.y)
+            if not self.editor.handle_click(event.x, event.y):
+                self.select_focus_at(event.x, event.y)
         self.drag_start = None
         self.panning = False
         self.redraw()
@@ -553,6 +567,8 @@ class MapperApp:
 
     def redraw(self) -> None:
         self._redraw_job = None
+        if not self.root.winfo_exists():
+            return
         self.canvas.delete("all")
         self._photo_refs = []
         if not self.pyramid:
@@ -565,6 +581,8 @@ class MapperApp:
         self._draw_focus()
         if self.grid_visible.get() and not self.panning:
             self._draw_grid()
+        if getattr(self, "editor", None):
+            self.editor.draw()
         self.update_status()
 
     def _photo_for(self, level: int, col: int, row: int, image: Image.Image, draw_size: int):
@@ -711,13 +729,21 @@ def parse_args(argv=None):
     parser.add_argument("--export-view", help="Write the current view to a PNG and keep running unless --quit is set.")
     parser.add_argument("--quit", action="store_true", help="Exit after the first draw, used by tests.")
     parser.add_argument("--goto", choices=list(AREAS), help="Centre the view on a named area.")
+    parser.add_argument("--project", help="Project JSON to open.")
     return parser.parse_args(argv)
 
 
 def main(argv=None) -> None:
     args = parse_args(argv)
-    root = tk.Tk()
+    try:
+        from tkinterdnd2 import TkinterDnD
+
+        root = TkinterDnD.Tk()
+    except Exception:
+        root = tk.Tk()
     app = MapperApp(root, args.tiles)
+    if args.project:
+        app.editor.load_from(args.project)
     if args.goto:
         app.area_choice.set(args.goto)
         app.goto_area()

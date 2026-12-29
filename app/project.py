@@ -1,11 +1,333 @@
 # Copyright (c) 2026 Jason Donnelly (leastfraction)
 # SPDX-License-Identifier: MIT
-"""Project file load and save. Implemented in milestone 2."""
+"""Project file: the source of truth for rooms, views and media."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import shutil
+from datetime import datetime, timezone
+
+from app.geo import ORIGIN_E, ORIGIN_N, latlon_to_utm
+from app.grid import DEFAULT_CELL_SIZE_M, hex_centre, point_to_hex
+from app.media import heading_direction, read_photo_metadata
+
+FORMAT = "nanaimo-grid-mapper-project"
+SCHEMA_VERSION = 1
+BACKUP_COUNT = 5
+FAST_TRAVEL_MODES = ("none", "unlock_on_visit", "fast_travel_only")
+
+DEFAULT_AREAS = [
+    {"id": "bowen-park", "name": "Bowen Park", "code": "bp"},
+    {"id": "waterfront", "name": "Waterfront", "code": "wf"},
+    {"id": "saysutshun", "name": "Saysutshun (Newcastle Island)", "code": "ni"},
+    {"id": "downtown", "name": "Downtown", "code": "dt"},
+    {"id": "south-downtown", "name": "South downtown", "code": "sd"},
+]
 
 
-def load_project(path):
-    raise NotImplementedError("Project files arrive in milestone 2.")
+def new_project(tiles: str | None = "tiles/tiles.json") -> dict:
+    return {
+        "format": FORMAT,
+        "schemaVersion": SCHEMA_VERSION,
+        "crs": "EPSG:3157",
+        "tiles": tiles,
+        "grid": {
+            "type": "hex",
+            "orientation": "pointy",
+            "cellSizeM": DEFAULT_CELL_SIZE_M,
+            "originE": ORIGIN_E,
+            "originN": ORIGIN_N,
+        },
+        "startRoom": None,
+        "nextRoomNumber": 1,
+        "nextViewNumber": 1,
+        "nextMediaNumber": 1,
+        "areas": copy.deepcopy(DEFAULT_AREAS),
+        "rooms": [],
+        "media": [],
+        "paths": [],
+        "filler": [],
+        "inactiveRooms": [],
+    }
 
 
-def save_project(path, project):
-    raise NotImplementedError("Project files arrive in milestone 2.")
+def _room_id(number: int) -> str:
+    return f"r{number:04d}"
+
+
+def _view_id(number: int) -> str:
+    return f"v{number:04d}"
+
+
+def _media_id(number: int) -> str:
+    return f"m{number:04d}"
+
+
+def find_room(project: dict, room_id: str) -> dict | None:
+    for room in project["rooms"]:
+        if room["id"] == room_id:
+            return room
+    return None
+
+
+def find_media(project: dict, media_id: str) -> dict | None:
+    for item in project["media"]:
+        if item["id"] == media_id:
+            return item
+    return None
+
+
+def assigned_media_ids(project: dict) -> set[str]:
+    ids = set()
+    for room in project["rooms"]:
+        for view in room.get("views", []):
+            ids.add(view["media"])
+    return ids
+
+
+def unassigned_media(project: dict) -> list[dict]:
+    used = assigned_media_ids(project)
+    return [item for item in project["media"] if item["id"] not in used]
+
+
+def media_position(item: dict) -> list[float] | None:
+    capture = item.get("capturePosition")
+    if not capture:
+        return None
+    correction = item.get("correctionM") or [0, 0]
+    return [capture[0] + correction[0], capture[1] + correction[1]]
+
+
+def cell_size(project: dict) -> float:
+    return float(project["grid"]["cellSizeM"])
+
+
+def room_cell(project: dict, room: dict) -> str | None:
+    position = room.get("position")
+    if not position:
+        return None
+    grid = project["grid"]
+    q, r = point_to_hex(
+        position[0], position[1], cell_size(project), grid["originE"], grid["originN"]
+    )
+    return f"hex:{q},{r}"
+
+
+def add_media_from_file(project: dict, source: str, stored_path: str | None = None) -> dict:
+    meta = read_photo_metadata(source)
+    capture = None
+    if meta["gps"]:
+        easting, northing = latlon_to_utm(meta["gps"]["lat"], meta["gps"]["lng"])
+        capture = [easting, northing]
+    item = {
+        "id": _media_id(project["nextMediaNumber"]),
+        "type": "photo",
+        "source": (stored_path or source).replace("\\", "/"),
+        "label": os.path.basename(source),
+        "gps": meta["gps"],
+        "capturePosition": capture,
+        "correctionM": [0, 0],
+        "headingDeg": meta["headingDeg"],
+        "headingRef": meta["headingRef"],
+        "takenAt": meta["takenAt"],
+    }
+    project["nextMediaNumber"] += 1
+    project["media"].append(item)
+    return item
+
+
+def place_room(
+    project: dict,
+    name: str,
+    position: list[float] | None,
+    area: str,
+    fast_travel: str = "unlock_on_visit",
+) -> dict:
+    if fast_travel not in FAST_TRAVEL_MODES:
+        raise ValueError(f"Unknown fast-travel mode {fast_travel}")
+    room = {
+        "id": _room_id(project["nextRoomNumber"]),
+        "name": name,
+        "area": area,
+        "position": position,
+        "views": [],
+        "notes": "",
+        "fast_travel": fast_travel,
+    }
+    project["nextRoomNumber"] += 1
+    project["rooms"].append(room)
+    if project.get("startRoom") is None and position is not None:
+        project["startRoom"] = room["id"]
+    return room
+
+
+def add_view(project: dict, room: dict, media_id: str, heading: float | None = None, heading_ref: str | None = None) -> dict:
+    media = find_media(project, media_id)
+    if media is None:
+        raise KeyError(media_id)
+    # A photo belongs to only one room.
+    for other in project["rooms"]:
+        other["views"] = [view for view in other["views"] if view["media"] != media_id]
+    if heading is None:
+        heading = media.get("headingDeg")
+        heading_ref = media.get("headingRef")
+    elif heading_ref is None:
+        heading_ref = "manual"
+    view = {
+        "id": _view_id(project["nextViewNumber"]),
+        "media": media_id,
+        "headingDeg": None if heading is None else float(heading) % 360.0,
+        "headingRef": heading_ref,
+        "direction": heading_direction(heading),
+        "name": media.get("label") or "",
+    }
+    project["nextViewNumber"] += 1
+    room["views"].append(view)
+    return view
+
+
+def set_view_heading(view: dict, heading: float | None) -> None:
+    if heading is None:
+        view["headingDeg"] = None
+        view["headingRef"] = None
+        view["direction"] = None
+        return
+    view["headingDeg"] = float(heading) % 360.0
+    view["headingRef"] = "manual"
+    view["direction"] = heading_direction(view["headingDeg"])
+
+
+def remove_room(project: dict, room_id: str) -> None:
+    project["rooms"] = [room for room in project["rooms"] if room["id"] != room_id]
+    project["paths"] = [
+        path for path in project.get("paths", []) if path.get("from") != room_id and path.get("to") != room_id
+    ]
+    if project.get("startRoom") == room_id:
+        project["startRoom"] = project["rooms"][0]["id"] if project["rooms"] else None
+
+
+def convert_room_to_filler(project: dict, room_id: str) -> None:
+    room = find_room(project, room_id)
+    if room is None or not room.get("position"):
+        return
+    project["rooms"] = [item for item in project["rooms"] if item["id"] != room_id]
+    project.setdefault("inactiveRooms", []).append(room)
+    project.setdefault("filler", []).append({"position": list(room["position"]), "roomId": room_id})
+
+
+def convert_filler_to_room(project: dict, position: list[float], area: str) -> dict:
+    grid = project["grid"]
+    q, r = point_to_hex(position[0], position[1], cell_size(project), grid["originE"], grid["originN"])
+    centre = list(hex_centre(q, r, cell_size(project), grid["originE"], grid["originN"]))
+    # Restore an inactive room that was converted from this cell, if one exists.
+    for index, room in enumerate(project.get("inactiveRooms", [])):
+        if room.get("position") and point_to_hex(
+            room["position"][0], room["position"][1], cell_size(project), grid["originE"], grid["originN"]
+        ) == (q, r):
+            project["inactiveRooms"].pop(index)
+            project["rooms"].append(room)
+            project["filler"] = [
+                item
+                for item in project.get("filler", [])
+                if point_to_hex(item["position"][0], item["position"][1], cell_size(project), grid["originE"], grid["originN"])
+                != (q, r)
+            ]
+            return room
+    project["filler"] = [
+        item
+        for item in project.get("filler", [])
+        if point_to_hex(item["position"][0], item["position"][1], cell_size(project), grid["originE"], grid["originN"])
+        != (q, r)
+    ]
+    return place_room(project, f"Room {project['nextRoomNumber']}", centre, area)
+
+
+def derived_filler_cells(project: dict) -> set[tuple[int, int]]:
+    grid = project["grid"]
+    occupied = set()
+    generators = set()
+    for room in project["rooms"]:
+        if not room.get("position"):
+            continue
+        cell = point_to_hex(
+            room["position"][0], room["position"][1], cell_size(project), grid["originE"], grid["originN"]
+        )
+        occupied.add(cell)
+        if room.get("fast_travel") != "fast_travel_only":
+            generators.add(cell)
+    filler = set()
+    from app.grid import hex_neighbours
+
+    for q, r in generators:
+        for nq, nr in hex_neighbours(q, r):
+            if (nq, nr) not in occupied:
+                filler.add((nq, nr))
+    for item in project.get("filler", []):
+        filler.add(
+            point_to_hex(item["position"][0], item["position"][1], cell_size(project), grid["originE"], grid["originN"])
+        )
+    return filler - occupied
+
+
+def save_project(path: str, project: dict) -> None:
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    backup_dir = os.path.join(folder, "backups")
+    os.makedirs(backup_dir, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(project, handle, indent=2)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    if os.path.isfile(path):
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = os.path.join(backup_dir, f"world.project.{stamp}.json")
+        shutil.copy2(path, backup)
+        backups = sorted(
+            name for name in os.listdir(backup_dir) if name.startswith("world.project.") and name.endswith(".json")
+        )
+        for old in backups[:-BACKUP_COUNT]:
+            os.remove(os.path.join(backup_dir, old))
+    os.replace(tmp, path)
+
+
+def load_project(path: str) -> dict:
+    with open(path, "r", encoding="utf-8") as handle:
+        project = json.load(handle)
+    if project.get("format") != FORMAT:
+        raise ValueError(f"{path} is not a Nanaimo grid mapper project.")
+    if int(project.get("schemaVersion", 0)) != SCHEMA_VERSION:
+        raise ValueError(f"Unsupported project schema {project.get('schemaVersion')}.")
+    project.setdefault("nextViewNumber", 1)
+    project.setdefault("nextMediaNumber", 1)
+    project.setdefault("inactiveRooms", [])
+    project.setdefault("filler", [])
+    project.setdefault("paths", [])
+    return project
+
+
+def copy_into_project(project_path: str, source: str) -> str:
+    """Copy a photo into media/originals. The source file is left unchanged."""
+    folder = os.path.join(os.path.dirname(os.path.abspath(project_path)), "media", "originals")
+    os.makedirs(folder, exist_ok=True)
+    name = os.path.basename(source)
+    dest = os.path.join(folder, name)
+    stem, ext = os.path.splitext(name)
+    index = 2
+    while os.path.exists(dest) and os.path.abspath(dest) != os.path.abspath(source):
+        dest = os.path.join(folder, f"{stem}_{index}{ext}")
+        index += 1
+    if os.path.abspath(dest) != os.path.abspath(source):
+        shutil.copy2(source, dest)
+    rel = os.path.relpath(dest, os.path.dirname(os.path.abspath(project_path)))
+    return rel.replace("\\", "/")
+
+
+def resolve_media_path(project_path: str, source: str) -> str:
+    if os.path.isabs(source):
+        return source
+    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(project_path)), source))
