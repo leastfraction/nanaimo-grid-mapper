@@ -10,7 +10,7 @@ import unittest
 from PIL import Image
 
 from tests.make_synthetic import SUB_H, SUB_W, write_synthetic_dataset
-from tiler.build_tiles import main as build_main
+from tiler.build_tiles import focus_tile_indices, main as build_main
 from tiler.tiff_jpeg import TiledJpegSource, find_tiff_tfw_pairs
 
 
@@ -111,6 +111,68 @@ class TilerTests(unittest.TestCase):
             if any(name.endswith((".jpg", ".png")) for name in files):
                 found = True
         self.assertTrue(found)
+
+    def _count_level_tiles(self, folder, level):
+        count = 0
+        root = os.path.join(folder, str(level))
+        if not os.path.isdir(root):
+            return 0
+        for dirpath, _dirs, files in os.walk(root):
+            count += sum(1 for name in files if name.endswith((".jpg", ".png")))
+        return count
+
+    def test_overlapping_focus_rectangles_do_not_duplicate_tiles(self):
+        if not os.path.isfile(os.path.join(self.tiles, "tiles.json")):
+            build_main([self.source, "--out", self.tiles])
+        overlap = os.path.join(self.work, "focus-overlap.json")
+        single = os.path.join(self.work, "focus-single.json")
+        rects = [
+            {"minE": 429000, "minN": 5447484, "maxE": 429016, "maxN": 5447500},
+            {"minE": 429008, "minN": 5447488, "maxE": 429024, "maxN": 5447498},
+            {"minE": 429002, "minN": 5447490, "maxE": 429010, "maxN": 5447496},
+        ]
+        with open(overlap, "w", encoding="utf-8") as handle:
+            json.dump({"rectangles": rects}, handle)
+        with open(single, "w", encoding="utf-8") as handle:
+            json.dump(
+                {"rectangles": [{"minE": 429000, "minN": 5447484, "maxE": 429024, "maxN": 5447500}]},
+                handle,
+            )
+        overlap_tiles = os.path.join(self.work, "tiles-overlap")
+        build_main([self.source, "--out", overlap_tiles, "--focus-json", overlap])
+        overlap_count = self._count_level_tiles(overlap_tiles, 1)
+        self.assertGreater(overlap_count, 0)
+        build_main([self.source, "--out", overlap_tiles, "--focus-json", overlap])
+        self.assertEqual(self._count_level_tiles(overlap_tiles, 1), overlap_count)
+
+        indices = focus_tile_indices(
+            [
+                (429000, 5447484, 429016, 5447500),
+                (429008, 5447488, 429024, 5447498),
+                (429002, 5447490, 429010, 5447496),
+            ],
+            1,
+            429000.0,
+            5450500.0,
+            (429000.0, 5447469.28, 429061.44, 5447500.0),
+        )
+        self.assertEqual(len(indices), overlap_count)
+
+    def test_dry_run_writes_nothing(self):
+        focus = os.path.join(self.work, "focus-dry.json")
+        with open(focus, "w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "rectangles": [
+                        {"minE": 429000, "minN": 5447480, "maxE": 429020, "maxN": 5447500},
+                        {"minE": 429010, "minN": 5447485, "maxE": 429030, "maxN": 5447495},
+                    ]
+                },
+                handle,
+            )
+        out = os.path.join(self.work, "tiles-dry")
+        build_main([self.source, "--out", out, "--focus-json", focus, "--dry-run"])
+        self.assertFalse(os.path.exists(out))
 
 
 if __name__ == "__main__":

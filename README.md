@@ -29,7 +29,15 @@ The tiler reads a folder of orthophoto sheets and writes a native UTM tile pyram
 python tiler/build_tiles.py "D:\NANAIMO ORTHOPHOTO DATA" --out "D:\NANAIMO MAPPER\tiles"
 ```
 
-The default build writes 16 cm/px tiles for the whole area, plus coarser overview levels. After you draw focus-area rectangles in the viewer, add 8 cm/px detail:
+The default build writes 16 cm/px tiles for the whole area, plus coarser overview levels. The tiler runs below normal priority and decodes one source image at a time. `--workers 2` overlaps the next decode, at the cost of more memory.
+
+After you draw focus-area rectangles in the viewer, check the estimate first. Overlapping rectangles are counted once.
+
+```
+python tiler/build_tiles.py "D:\NANAIMO ORTHOPHOTO DATA" --out "D:\NANAIMO MAPPER\tiles" --focus-json "D:\NANAIMO MAPPER\tiles\focus-areas.json" --dry-run
+```
+
+Then run the real 8 cm/px focus build:
 
 ```
 python tiler/build_tiles.py "D:\NANAIMO ORTHOPHOTO DATA" --out "D:\NANAIMO MAPPER\tiles" --focus-json "D:\NANAIMO MAPPER\tiles\focus-areas.json"
@@ -50,6 +58,8 @@ python app/mapper.py "D:\NANAIMO MAPPER\tiles"
 ```
 
 Drag to pan. The mouse wheel zooms around the cursor. `+` and `-` zoom around the centre. The status bar shows UTM metres and latitude/longitude. The hex grid is 100 m (328 ft) by default and can be changed. Squares are optional.
+
+Tick **Draw focus area** and drag a rectangle. Click a rectangle, or pick it in the Focus areas list, then press Delete or **Delete selected**. **Clear all** asks for confirmation. Ctrl+Z undoes the last add, delete or clear. The list shows each rectangle's size and area. Rectangles are saved in `focus-areas.json`; the previous file is kept as `focus-areas.json.bak`.
 
 On Linux the same commands work with local paths.
 
@@ -78,7 +88,7 @@ Original orthophotos, generated tiles, location photos and working projects stay
 python -m unittest discover -s tests -v
 ```
 
-The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates and the hex grid. The viewer test needs a display. On Linux without a desktop, run it under Xvfb:
+The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. The viewer test needs a display. On Linux without a desktop, run it under Xvfb:
 
 ```
 xvfb-run -a python -m unittest discover -s tests -v

@@ -14,15 +14,18 @@ import math
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 # Allow `python tiler/build_tiles.py` from the repository root.
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from app.focus import rects_intersect as focus_rects_intersect
+from app.focus import union_area_m2
 from app.geo import CRS, CRS_NAME, ORIGIN_E, ORIGIN_N, parse_focus_rect
 from tiler.tiff_jpeg import TiledJpegSource, find_tiff_tfw_pairs
 
@@ -33,6 +36,10 @@ DEFAULT_FINEST_CM = 16
 DEFAULT_FOCUS_CM = 8
 PROGRESS_NAME = "build-progress.json"
 METADATA_NAME = "tiles.json"
+# Rough average of JPEG and partial PNG tiles, used only for the printed estimate.
+ESTIMATED_TILE_BYTES = 28_000
+DEFAULT_WORKERS = 1
+DEFAULT_STRIP_ROWS = 256
 
 
 def cm_to_level(cm: float) -> int:
@@ -168,7 +175,7 @@ def tile_bounds(level: int, col: int, row: int, origin_e: float, origin_n: float
 
 
 def rects_intersect(a, b) -> bool:
-    return not (a[2] <= b[0] or a[0] >= b[2] or a[3] <= b[1] or a[1] >= b[3])
+    return focus_rects_intersect(a, b)
 
 
 def overlap_rect(a, b):
@@ -210,14 +217,13 @@ def write_tile(out_dir: str, level: int, col: int, row: int, image: Image.Image)
     return path
 
 
-def reduce_source(source, level: int) -> Image.Image:
+def reduce_source(source, level: int, strip: int = DEFAULT_STRIP_ROWS) -> Image.Image:
     """Decode one source in strips and return an RGBA image at this level's scale."""
     mpp = level_mpp(level)
     out_w = max(1, int(round(source.width * source.pixel_size_x / mpp)))
     out_h = max(1, int(round(source.height * abs(source.pixel_size_y) / mpp)))
     reduced = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
-    # About 512 source rows keeps a real 12,500-wide strip near 20 MB.
-    strip = 512
+    strip = max(64, int(strip))
     for top in range(0, source.height, strip):
         bottom = min(source.height, top + strip)
         window = source.read_window(0, top, source.width, bottom).convert("RGBA")
@@ -245,6 +251,7 @@ def stamp_reduced_source(
     origin_n: float,
     clip_rects,
     skip_existing: bool,
+    allowed_tiles: set[tuple[int, int]] | None = None,
 ) -> int:
     mpp = level_mpp(level)
     size = tile_metres(level)
@@ -255,6 +262,8 @@ def stamp_reduced_source(
     written = 0
     for row in range(row0, row1 + 1):
         for col in range(col0, col1 + 1):
+            if allowed_tiles is not None and (col, row) not in allowed_tiles:
+                continue
             bounds = tile_bounds(level, col, row, origin_e, origin_n)
             if clip_rects and not any(rects_intersect(bounds, rect) for rect in clip_rects):
                 continue
@@ -271,21 +280,6 @@ def stamp_reduced_source(
             if overlap is None:
                 continue
             ow, osouth, oe, on = overlap
-            if clip_rects:
-                clipped = None
-                for rect in clip_rects:
-                    piece = overlap_rect(overlap, rect)
-                    if piece is None:
-                        continue
-                    clipped = piece if clipped is None else (
-                        min(clipped[0], piece[0]),
-                        min(clipped[1], piece[1]),
-                        max(clipped[2], piece[2]),
-                        max(clipped[3], piece[3]),
-                    )
-                if clipped is None:
-                    continue
-                ow, osouth, oe, on = clipped
 
             src_left = int(round((ow - source.west) / mpp))
             src_right = int(round((oe - source.west) / mpp))
@@ -303,10 +297,107 @@ def stamp_reduced_source(
             expected = (max(1, int(round((oe - ow) / mpp))), max(1, int(round((on - osouth) / mpp))))
             if piece.size != expected:
                 piece = piece.resize(expected, Image.Resampling.BILINEAR)
-            canvas.paste(piece, (dst_left, dst_top), piece)
+            if clip_rects:
+                mask = _union_mask(bounds, clip_rects, mpp)
+                piece_mask = mask.crop(
+                    (dst_left, dst_top, dst_left + piece.size[0], dst_top + piece.size[1])
+                )
+                canvas.paste(piece, (dst_left, dst_top), piece_mask)
+            else:
+                canvas.paste(piece, (dst_left, dst_top), piece)
             if write_tile(out_dir, level, col, row, canvas):
                 written += 1
     return written
+
+
+def _union_mask(tile_box, clip_rects, mpp: float) -> Image.Image:
+    """White where the tile lies inside any focus rectangle."""
+    mask = Image.new("L", (TILE_PX, TILE_PX), 0)
+    draw = ImageDraw.Draw(mask)
+    west, south, east, north = tile_box
+    for rect in clip_rects:
+        piece = overlap_rect(tile_box, rect)
+        if piece is None:
+            continue
+        left = int(round((piece[0] - west) / mpp))
+        right = int(round((piece[2] - west) / mpp))
+        top = int(round((north - piece[3]) / mpp))
+        bottom = int(round((north - piece[1]) / mpp))
+        draw.rectangle((left, top, max(left, right - 1), max(top, bottom - 1)), fill=255)
+    return mask
+
+
+def focus_tile_indices(
+    clip_rects,
+    level: int,
+    origin_e: float,
+    origin_n: float,
+    coverage: tuple[float, float, float, float],
+) -> set[tuple[int, int]]:
+    """Unique tile indices that meet both a focus rectangle and the imagery."""
+    size = tile_metres(level)
+    indices: set[tuple[int, int]] = set()
+    cover_w, cover_s, cover_e, cover_n = coverage
+    for rect in clip_rects:
+        piece = overlap_rect(rect, (cover_w, cover_s, cover_e, cover_n))
+        if piece is None:
+            continue
+        col0 = math.floor((piece[0] - origin_e) / size)
+        col1 = math.floor((piece[2] - origin_e - 1e-9) / size)
+        row0 = math.floor((origin_n - piece[3]) / size)
+        row1 = math.floor((origin_n - piece[1] - 1e-9) / size)
+        for row in range(row0, row1 + 1):
+            for col in range(col0, col1 + 1):
+                bounds = tile_bounds(level, col, row, origin_e, origin_n)
+                if rects_intersect(bounds, piece):
+                    indices.add((col, row))
+    return indices
+
+
+def estimate_focus_build(clip_rects, sources, focus_level, origin_e, origin_n) -> dict:
+    coverage = coverage_bounds(sources)
+    area_m2 = union_area_m2(clip_rects)
+    indices = focus_tile_indices(clip_rects, focus_level, origin_e, origin_n, coverage)
+    tile_count = len(indices)
+    return {
+        "rectangles": len(clip_rects),
+        "areaKm2": area_m2 / 1_000_000.0,
+        "tileCount": tile_count,
+        "estimatedBytes": tile_count * ESTIMATED_TILE_BYTES,
+        "level": focus_level,
+        "cm": level_mpp(focus_level) * 100.0,
+    }
+
+
+def print_focus_estimate(estimate: dict) -> None:
+    megabytes = estimate["estimatedBytes"] / (1024.0 * 1024.0)
+    area = estimate["areaKm2"]
+    area_text = f"{area:.3f} km²" if area >= 0.001 else f"{area * 1_000_000.0:.0f} m²"
+    print(
+        f"Focus rectangles: {estimate['rectangles']}; "
+        f"union area {area_text}"
+    )
+    print(
+        f"Focus level {estimate['level']} ({estimate['cm']:.0f} cm/px): "
+        f"about {estimate['tileCount']} tiles, roughly {megabytes:.1f} MB"
+    )
+
+
+def lower_process_priority() -> None:
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            below_normal = 0x00004000
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            ctypes.windll.kernel32.SetPriorityClass(handle, below_normal)
+        except Exception:
+            pass
+        return
+    try:
+        os.nice(10)
+    except OSError:
+        pass
 
 
 def build_level_from_sources(
@@ -319,6 +410,9 @@ def build_level_from_sources(
     clip_rects,
     progress,
     label,
+    workers: int = DEFAULT_WORKERS,
+    strip_rows: int = DEFAULT_STRIP_ROWS,
+    allowed_tiles: set[tuple[int, int]] | None = None,
 ) -> dict:
     key = f"level-{level}"
     level_done = key in progress.get("completed", [])
@@ -330,6 +424,8 @@ def build_level_from_sources(
     done_sources = set(progress.get("sources", {}).get(key, []))
     written = 0
     started = time.time()
+    workers = max(1, int(workers))
+    pending = []
     for index, source in enumerate(sources, start=1):
         source_id = os.path.abspath(source.tif_path)
         if source_id in done_sources:
@@ -338,23 +434,43 @@ def build_level_from_sources(
         if clip_rects and not any(rects_intersect(source.bounds(), rect) for rect in clip_rects):
             done_sources.add(source_id)
             continue
-        print(f"  [{index}/{len(sources)}] {os.path.basename(source.tif_path)}")
-        reduced = reduce_source(source, level)
-        written += stamp_reduced_source(
-            reduced,
-            source,
-            out_dir,
-            level,
-            origin_e,
-            origin_n,
-            clip_rects,
-            skip_existing=False,
-        )
-        reduced.close()
-        done_sources.add(source_id)
-        progress.setdefault("sources", {})[key] = sorted(done_sources)
-        save_progress(out_dir, progress)
-        print(f"    wrote/updated tiles, {time.time() - started:.1f}s elapsed")
+        pending.append((index, source, source_id))
+
+    def decode(item):
+        _index, source, _source_id = item
+        return reduce_source(source, level, strip_rows)
+
+    # Decode one source at a time by default. A second worker overlaps the next
+    # decode with stamping, at the cost of another reduced image in memory.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        future = None
+        next_item = 0
+        if pending:
+            future = pool.submit(decode, pending[0])
+            next_item = 1
+        while future is not None:
+            index, source, source_id = pending[next_item - 1]
+            print(f"  [{index}/{len(sources)}] {os.path.basename(source.tif_path)}")
+            reduced = future.result()
+            future = pool.submit(decode, pending[next_item]) if next_item < len(pending) else None
+            if future is not None:
+                next_item += 1
+            written += stamp_reduced_source(
+                reduced,
+                source,
+                out_dir,
+                level,
+                origin_e,
+                origin_n,
+                clip_rects,
+                skip_existing=False,
+                allowed_tiles=allowed_tiles,
+            )
+            reduced.close()
+            done_sources.add(source_id)
+            progress.setdefault("sources", {})[key] = sorted(done_sources)
+            save_progress(out_dir, progress)
+            print(f"    wrote/updated tiles, {time.time() - started:.1f}s elapsed")
 
     if key not in progress["completed"]:
         progress["completed"].append(key)
@@ -484,30 +600,55 @@ def write_metadata(
     return path
 
 
+def _focus_signature(rects) -> list:
+    return [[round(v, 3) for v in rect] for rect in rects]
+
+
 def build(args) -> None:
     source_root = os.path.abspath(args.source)
     out_dir = os.path.abspath(args.out)
-    os.makedirs(out_dir, exist_ok=True)
 
     finest_level = cm_to_level(args.finest_cm)
     focus_level = cm_to_level(args.focus_cm)
     focus_rects = load_focus_rects(args)
     origin_e = args.origin_e
     origin_n = args.origin_n
+    workers = max(1, int(getattr(args, "workers", DEFAULT_WORKERS)))
+    strip_rows = max(64, int(getattr(args, "strip_rows", DEFAULT_STRIP_ROWS)))
+
+    if not args.normal_priority:
+        lower_process_priority()
 
     sources = open_sources(source_root)
     try:
         extent = pyramid_extent(sources, origin_e, origin_n)
+        print(
+            f"Pyramid origin E {origin_e:.3f} N {origin_n:.3f}; "
+            f"extent E {extent[0]:.3f}-{extent[2]:.3f} N {extent[1]:.3f}-{extent[3]:.3f}"
+        )
+        print(f"Workers: {workers}; strip rows: {strip_rows}")
+
+        focus_tiles = None
+        if focus_rects and focus_level < finest_level:
+            estimate = estimate_focus_build(
+                focus_rects, sources, focus_level, origin_e, origin_n
+            )
+            print_focus_estimate(estimate)
+            focus_tiles = focus_tile_indices(
+                focus_rects, focus_level, origin_e, origin_n, coverage_bounds(sources)
+            )
+
+        if args.dry_run:
+            print("Dry run: no files written.")
+            return
+
+        os.makedirs(out_dir, exist_ok=True)
         progress = load_progress(out_dir)
         progress.setdefault("completed", [])
         progress["source"] = source_root
         progress["out"] = out_dir
 
         built_levels = []
-        print(
-            f"Pyramid origin E {origin_e:.3f} N {origin_n:.3f}; "
-            f"extent E {extent[0]:.3f}-{extent[2]:.3f} N {extent[1]:.3f}-{extent[3]:.3f}"
-        )
 
         stats = build_level_from_sources(
             sources,
@@ -519,6 +660,8 @@ def build(args) -> None:
             None,
             progress,
             "full area",
+            workers=workers,
+            strip_rows=strip_rows,
         )
         print(f"  done: {stats}")
         built_levels.append(finest_level)
@@ -530,6 +673,12 @@ def build(args) -> None:
             built_levels.append(level)
 
         if focus_rects and focus_level < finest_level:
+            signature = _focus_signature(focus_rects)
+            if progress.get("focusSignature") != signature:
+                key = f"level-{focus_level}"
+                if key in progress["completed"]:
+                    progress["completed"].remove(key)
+                progress.setdefault("sources", {}).pop(key, None)
             stats = build_level_from_sources(
                 sources,
                 out_dir,
@@ -540,7 +689,12 @@ def build(args) -> None:
                 focus_rects,
                 progress,
                 "focus areas",
+                workers=workers,
+                strip_rows=strip_rows,
+                allowed_tiles=focus_tiles,
             )
+            progress["focusSignature"] = signature
+            save_progress(out_dir, progress)
             print(f"  done: {stats}")
             built_levels.append(focus_level)
 
@@ -587,6 +741,28 @@ def parse_args(argv=None):
     parser.add_argument("--focus-json", help="JSON file of focus rectangles drawn in the viewer.")
     parser.add_argument("--origin-e", type=float, default=ORIGIN_E)
     parser.add_argument("--origin-n", type=float, default=ORIGIN_N)
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the focus-area estimate and exit without writing tiles.",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help="Source images to decode at once. Default 1, to keep memory down.",
+    )
+    parser.add_argument(
+        "--strip-rows",
+        type=int,
+        default=DEFAULT_STRIP_ROWS,
+        help="Source rows decoded at a time. Default 256.",
+    )
+    parser.add_argument(
+        "--normal-priority",
+        action="store_true",
+        help="Leave the process at normal priority. The default is below normal.",
+    )
     return parser.parse_args(argv)
 
 

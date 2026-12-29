@@ -5,13 +5,14 @@
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import os
+import queue
 import sys
+import threading
 import tkinter as tk
 from collections import OrderedDict
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
@@ -19,11 +20,17 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from app.focus import (
+    format_rect_label,
+    hit_rect,
+    load_focus_file,
+    save_focus_file,
+    union_area_m2,
+)
 from app.geo import (
     ORIGIN_E,
     ORIGIN_N,
     format_metres_feet,
-    latlon_to_utm,
     utm_to_latlon,
 )
 from app.grid import (
@@ -34,10 +41,13 @@ from app.grid import (
     square_corners,
 )
 
-TILE_CACHE_LIMIT = 256
+TILE_CACHE_LIMIT = 192
+PHOTO_CACHE_LIMIT = 192
 BACKGROUND = "#2b3036"
 GRID_COLOUR = "#f0d080"
 FOCUS_COLOUR = "#4dd2ff"
+FOCUS_SELECTED = "#ffe08a"
+REDRAW_MS = 33
 
 AREAS = {
     "Bowen Park": (430066.0, 5447309.0),
@@ -55,7 +65,7 @@ class TilePyramid:
         if not os.path.isfile(meta_path):
             raise FileNotFoundError(f"No tiles.json in {self.folder}")
         with open(meta_path, "r", encoding="utf-8") as handle:
-            self.meta = json.load(handle)
+            self.meta = json_load(meta_path)
         self.origin_e = float(self.meta["originE"])
         self.origin_n = float(self.meta["originN"])
         self.tile_size = int(self.meta["tileSize"])
@@ -66,13 +76,13 @@ class TilePyramid:
         if not self.levels:
             raise ValueError("tiles.json has no levels.")
         self._cache: OrderedDict[tuple[int, int, int], Image.Image] = OrderedDict()
+        self._missing: set[tuple[int, int, int]] = set()
+        self._lock = threading.Lock()
 
     def level_mpp(self, level: int) -> float:
         return float(self.levels[level]["metresPerPixel"])
 
     def best_level(self, metres_per_pixel: float) -> int:
-        # Use the built level whose pixel size is closest to the screen scale.
-        # Past the finest built level, enlarge those tiles.
         best = None
         best_diff = None
         for level in self.levels:
@@ -82,12 +92,22 @@ class TilePyramid:
                 best_diff = diff
         return best
 
-    def tile_image(self, level: int, col: int, row: int) -> Image.Image | None:
+    def cached_image(self, level: int, col: int, row: int) -> Image.Image | None:
         key = (level, col, row)
-        cached = self._cache.get(key)
-        if cached is not None:
-            self._cache.move_to_end(key)
+        with self._lock:
+            cached = self._cache.get(key)
+            if cached is not None:
+                self._cache.move_to_end(key)
             return cached
+
+    def load_image(self, level: int, col: int, row: int) -> Image.Image | None:
+        cached = self.cached_image(level, col, row)
+        if cached is not None:
+            return cached
+        key = (level, col, row)
+        with self._lock:
+            if key in self._missing:
+                return None
         path = None
         for ext in ("jpg", "png"):
             candidate = os.path.join(self.folder, str(level), str(col), f"{row}.{ext}")
@@ -95,33 +115,59 @@ class TilePyramid:
                 path = candidate
                 break
         if path is None:
+            with self._lock:
+                self._missing.add(key)
             return None
         with Image.open(path) as image:
             loaded = image.convert("RGBA")
-        self._cache[key] = loaded
-        if len(self._cache) > TILE_CACHE_LIMIT:
-            self._cache.popitem(last=False)
+        with self._lock:
+            self._cache[(level, col, row)] = loaded
+            if len(self._cache) > TILE_CACHE_LIMIT:
+                self._cache.popitem(last=False)
         return loaded
+
+
+def json_load(path: str):
+    import json
+
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
 
 
 class MapperApp:
     def __init__(self, root: tk.Tk, tiles_folder: str | None = None):
         self.root = root
         self.root.title("Nanaimo grid mapper")
-        self.root.geometry("1200x800")
+        self.root.geometry("1280x800")
         self.pyramid: TilePyramid | None = None
         self.center_e = ORIGIN_E + 2000.0
         self.center_n = ORIGIN_N - 3000.0
         self.metres_per_pixel = 8.0
         self.drag_start = None
+        self.panning = False
         self.grid_visible = tk.BooleanVar(value=True)
         self.grid_type = tk.StringVar(value="hex")
         self.cell_size = tk.DoubleVar(value=DEFAULT_CELL_SIZE_M)
         self.focus_mode = tk.BooleanVar(value=False)
         self.focus_rects: list[tuple[float, float, float, float]] = []
+        self.focus_selected: int | None = None
         self.focus_drag = None
+        self._undo: list[list[tuple[float, float, float, float]]] = []
         self._photo_refs: list[ImageTk.PhotoImage] = []
+        self._photo_cache: OrderedDict[tuple, ImageTk.PhotoImage] = OrderedDict()
         self._redraw_job = None
+        self._wheel_job = None
+        self._wheel_delta = 0
+        self._wheel_pos = (0, 0)
+        self._status_job = None
+        self._pending_status = None
+        self._load_requests: queue.Queue = queue.Queue()
+        self._load_done: queue.Queue = queue.Queue()
+        self._load_pending: set[tuple[int, int, int]] = set()
+        self._loader = threading.Thread(target=self._load_worker, daemon=True)
+        self._loader.start()
+        self._grid_key = None
+        self.root.after(REDRAW_MS, self._poll_loads)
 
         self._build_ui()
         if tiles_folder:
@@ -162,12 +208,26 @@ class MapperApp:
         self.cell_spin.bind("<Return>", lambda _e: self.redraw())
         self.cell_label = ttk.Label(toolbar, text=format_metres_feet(DEFAULT_CELL_SIZE_M))
         self.cell_label.pack(side=tk.LEFT, padx=6)
-        ttk.Checkbutton(
-            toolbar, text="Draw focus area", variable=self.focus_mode
-        ).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Checkbutton(toolbar, text="Draw focus area", variable=self.focus_mode).pack(side=tk.LEFT, padx=(8, 0))
 
-        self.canvas = tk.Canvas(self.root, background=BACKGROUND, highlightthickness=0, cursor="fleur")
-        self.canvas.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        body = ttk.Frame(self.root)
+        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.canvas = tk.Canvas(body, background=BACKGROUND, highlightthickness=0, cursor="fleur")
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        panel = ttk.Frame(body, padding=6, width=260)
+        panel.pack(side=tk.RIGHT, fill=tk.Y)
+        panel.pack_propagate(False)
+        ttk.Label(panel, text="Focus areas").pack(anchor=tk.W)
+        self.focus_list = tk.Listbox(panel, height=16, exportselection=False)
+        self.focus_list.pack(fill=tk.BOTH, expand=True, pady=4)
+        self.focus_list.bind("<<ListboxSelect>>", self.on_focus_list)
+        self.focus_summary = ttk.Label(panel, text="No focus areas", wraplength=240)
+        self.focus_summary.pack(anchor=tk.W, pady=(0, 6))
+        ttk.Button(panel, text="Delete selected", command=self.delete_selected_focus).pack(fill=tk.X, pady=2)
+        ttk.Button(panel, text="Clear all…", command=self.clear_focus_rects).pack(fill=tk.X, pady=2)
+        ttk.Button(panel, text="Undo", command=self.undo_focus).pack(fill=tk.X, pady=2)
+
         self.status = ttk.Label(self.root, anchor=tk.W, padding=(8, 3))
         self.status.pack(side=tk.BOTTOM, fill=tk.X)
 
@@ -177,15 +237,67 @@ class MapperApp:
         self.canvas.bind("<ButtonRelease-1>", self.on_release)
         self.canvas.bind("<ButtonPress-2>", self.on_press)
         self.canvas.bind("<B2-Motion>", self.on_drag)
+        self.canvas.bind("<ButtonRelease-2>", self.on_release)
         self.canvas.bind("<Motion>", self.on_motion)
         self.canvas.bind("<MouseWheel>", self.on_wheel)
-        self.canvas.bind("<Button-4>", lambda e: self.on_wheel_linux(e, 0.8))
-        self.canvas.bind("<Button-5>", lambda e: self.on_wheel_linux(e, 1.25))
+        self.canvas.bind("<Button-4>", lambda e: self.on_wheel_linux(e, -1))
+        self.canvas.bind("<Button-5>", lambda e: self.on_wheel_linux(e, 1))
         self.root.bind("<plus>", lambda _e: self.zoom_at_centre(0.8))
         self.root.bind("<equal>", lambda _e: self.zoom_at_centre(0.8))
         self.root.bind("<minus>", lambda _e: self.zoom_at_centre(1.25))
         self.root.bind("<KP_Add>", lambda _e: self.zoom_at_centre(0.8))
         self.root.bind("<KP_Subtract>", lambda _e: self.zoom_at_centre(1.25))
+        self.root.bind("<Delete>", lambda _e: self.delete_selected_focus())
+        self.root.bind("<BackSpace>", lambda _e: self.delete_selected_focus())
+        self.root.bind("<Control-z>", lambda _e: self.undo_focus())
+        self.root.bind("<Control-Z>", lambda _e: self.undo_focus())
+        self.root.protocol("WM_DELETE_WINDOW", self.close_app)
+
+    def _load_worker(self) -> None:
+        while True:
+            item = self._load_requests.get()
+            if item is None:
+                return
+            pyramid, key = item
+            try:
+                pyramid.load_image(*key)
+            except Exception:
+                pass
+            self._load_done.put(key)
+
+    def _poll_loads(self) -> None:
+        loaded = False
+        while True:
+            try:
+                key = self._load_done.get_nowait()
+            except queue.Empty:
+                break
+            self._load_pending.discard(key)
+            loaded = True
+        if loaded:
+            self.schedule_redraw()
+        try:
+            self.root.after(REDRAW_MS, self._poll_loads)
+        except tk.TclError:
+            return
+
+    def request_tile(self, level: int, col: int, row: int) -> Image.Image | None:
+        if not self.pyramid:
+            return None
+        cached = self.pyramid.cached_image(level, col, row)
+        if cached is not None:
+            return cached
+        key = (level, col, row)
+        if key in self.pyramid._missing:
+            return None
+        if key not in self._load_pending:
+            self._load_pending.add(key)
+            self._load_requests.put((self.pyramid, key))
+        return None
+
+    def close_app(self) -> None:
+        self._load_requests.put(None)
+        self.root.destroy()
 
     def choose_tiles(self) -> None:
         folder = filedialog.askdirectory(title="Open tile pyramid folder")
@@ -194,15 +306,12 @@ class MapperApp:
 
     def open_tiles(self, folder: str) -> None:
         self.pyramid = TilePyramid(folder)
+        self._photo_cache.clear()
         focus_path = os.path.join(self.pyramid.folder, "focus-areas.json")
-        self.focus_rects = []
-        if os.path.isfile(focus_path):
-            with open(focus_path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-            for item in data.get("rectangles", []):
-                self.focus_rects.append(
-                    (float(item["minE"]), float(item["minN"]), float(item["maxE"]), float(item["maxN"]))
-                )
+        self.focus_rects = load_focus_file(focus_path)
+        self.focus_selected = None
+        self._undo.clear()
+        self.refresh_focus_list()
         self.fit_all()
 
     def fit_all(self) -> None:
@@ -256,33 +365,53 @@ class MapperApp:
         after = self.screen_to_world(x, y)
         self.center_e += before[0] - after[0]
         self.center_n += before[1] - after[1]
-        self.redraw()
+        self.schedule_redraw()
 
     def zoom_at_centre(self, factor: float) -> None:
         self.zoom_at(self.canvas.winfo_width() / 2.0, self.canvas.winfo_height() / 2.0, factor)
 
     def on_wheel(self, event) -> None:
-        factor = 0.8 if event.delta > 0 else 1.25
-        self.zoom_at(event.x, event.y, factor)
+        self._wheel_delta += 1 if event.delta > 0 else -1
+        self._wheel_pos = (event.x, event.y)
+        self._schedule_wheel()
 
-    def on_wheel_linux(self, event, factor: float) -> None:
-        self.zoom_at(event.x, event.y, factor)
+    def on_wheel_linux(self, event, direction: int) -> None:
+        self._wheel_delta += -direction
+        self._wheel_pos = (event.x, event.y)
+        self._schedule_wheel()
+
+    def _schedule_wheel(self) -> None:
+        if self._wheel_job is not None:
+            return
+        self._wheel_job = self.root.after(REDRAW_MS, self._apply_wheel)
+
+    def _apply_wheel(self) -> None:
+        self._wheel_job = None
+        steps = self._wheel_delta
+        self._wheel_delta = 0
+        if steps == 0:
+            return
+        factor = 0.8 ** steps if steps > 0 else 1.25 ** (-steps)
+        self.zoom_at(self._wheel_pos[0], self._wheel_pos[1], factor)
 
     def on_press(self, event) -> None:
-        if self.focus_mode.get():
+        if event.num == 1 and self.focus_mode.get():
             self.focus_drag = (event.x, event.y, event.x, event.y)
             return
         self.drag_start = (event.x, event.y, self.center_e, self.center_n)
+        self.panning = False
 
     def on_drag(self, event) -> None:
         if self.focus_mode.get() and self.focus_drag:
             self.focus_drag = (self.focus_drag[0], self.focus_drag[1], event.x, event.y)
-            self.redraw()
+            self.schedule_redraw()
             return
         if not self.drag_start:
             return
         dx = event.x - self.drag_start[0]
         dy = event.y - self.drag_start[1]
+        if abs(dx) > 2 or abs(dy) > 2:
+            self.panning = True
         self.center_e = self.drag_start[2] - dx * self.metres_per_pixel
         self.center_n = self.drag_start[3] + dy * self.metres_per_pixel
         self.schedule_redraw()
@@ -290,18 +419,106 @@ class MapperApp:
     def on_release(self, event) -> None:
         if self.focus_mode.get() and self.focus_drag:
             x0, y0, x1, y1 = self.focus_drag
+            self.focus_drag = None
+            if abs(x1 - x0) < 4 and abs(y1 - y0) < 4:
+                self.select_focus_at(event.x, event.y)
+                self.redraw()
+                return
             e0, n0 = self.screen_to_world(x0, y0)
             e1, n1 = self.screen_to_world(x1, y1)
             if abs(e1 - e0) > 1 and abs(n1 - n0) > 1:
+                self.push_undo()
                 self.focus_rects.append((min(e0, e1), min(n0, n1), max(e0, e1), max(n0, n1)))
+                self.focus_selected = len(self.focus_rects) - 1
                 self.save_focus_rects()
-            self.focus_drag = None
+                self.refresh_focus_list()
             self.redraw()
             return
+        if self.drag_start and not self.panning and event.num == 1:
+            self.select_focus_at(event.x, event.y)
         self.drag_start = None
+        self.panning = False
+        self.redraw()
+
+    def select_focus_at(self, x: float, y: float) -> None:
+        easting, northing = self.screen_to_world(x, y)
+        self.focus_selected = hit_rect(easting, northing, self.focus_rects)
+        self.refresh_focus_list()
+
+    def on_focus_list(self, _event=None) -> None:
+        selection = self.focus_list.curselection()
+        if not selection:
+            return
+        self.focus_selected = int(selection[0])
+        self.schedule_redraw()
+
+    def push_undo(self) -> None:
+        self._undo.append(list(self.focus_rects))
+        if len(self._undo) > 20:
+            self._undo.pop(0)
+
+    def undo_focus(self) -> None:
+        if not self._undo:
+            return
+        self.focus_rects = self._undo.pop()
+        if self.focus_selected is not None and self.focus_selected >= len(self.focus_rects):
+            self.focus_selected = None
+        self.save_focus_rects()
+        self.refresh_focus_list()
+        self.redraw()
+
+    def delete_selected_focus(self) -> None:
+        if self.focus_selected is None:
+            return
+        if not (0 <= self.focus_selected < len(self.focus_rects)):
+            return
+        self.push_undo()
+        del self.focus_rects[self.focus_selected]
+        self.focus_selected = None
+        self.save_focus_rects()
+        self.refresh_focus_list()
+        self.redraw()
+
+    def clear_focus_rects(self) -> None:
+        if not self.focus_rects:
+            return
+        if not messagebox.askyesno("Clear focus areas", "Remove every focus rectangle?"):
+            return
+        self.push_undo()
+        self.focus_rects = []
+        self.focus_selected = None
+        self.save_focus_rects()
+        self.refresh_focus_list()
+        self.redraw()
+
+    def refresh_focus_list(self) -> None:
+        self.focus_list.delete(0, tk.END)
+        for index, rect in enumerate(self.focus_rects):
+            self.focus_list.insert(tk.END, format_rect_label(index, rect))
+        if self.focus_selected is not None and 0 <= self.focus_selected < len(self.focus_rects):
+            self.focus_list.selection_set(self.focus_selected)
+            self.focus_list.see(self.focus_selected)
+        if self.focus_rects:
+            area_m2 = union_area_m2(self.focus_rects)
+            area_text = (
+                f"{area_m2:.0f} m²" if area_m2 < 1000.0 else f"{area_m2 / 1_000_000.0:.3f} km²"
+            )
+            self.focus_summary.config(
+                text=f"{len(self.focus_rects)} rectangles, union {area_text}"
+            )
+        else:
+            self.focus_summary.config(text="No focus areas")
 
     def on_motion(self, event) -> None:
-        easting, northing = self.screen_to_world(event.x, event.y)
+        self._pending_status = self.screen_to_world(event.x, event.y)
+        if self._status_job is None:
+            self._status_job = self.root.after(REDRAW_MS, self._flush_status)
+
+    def _flush_status(self) -> None:
+        self._status_job = None
+        if self._pending_status is None:
+            return
+        easting, northing = self._pending_status
         self.update_status(easting, northing)
 
     def update_status(self, easting: float | None = None, northing: float | None = None) -> None:
@@ -327,19 +544,12 @@ class MapperApp:
         if not self.pyramid:
             return
         path = os.path.join(self.pyramid.folder, "focus-areas.json")
-        data = {
-            "rectangles": [
-                {"minE": r[0], "minN": r[1], "maxE": r[2], "maxN": r[3]} for r in self.focus_rects
-            ]
-        }
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=2)
-            handle.write("\n")
+        save_focus_file(path, self.focus_rects)
 
     def schedule_redraw(self) -> None:
         if self._redraw_job is not None:
-            self.root.after_cancel(self._redraw_job)
-        self._redraw_job = self.root.after(16, self.redraw)
+            return
+        self._redraw_job = self.root.after(REDRAW_MS, self.redraw)
 
     def redraw(self) -> None:
         self._redraw_job = None
@@ -353,9 +563,25 @@ class MapperApp:
             return
         self._draw_tiles()
         self._draw_focus()
-        if self.grid_visible.get():
+        if self.grid_visible.get() and not self.panning:
             self._draw_grid()
         self.update_status()
+
+    def _photo_for(self, level: int, col: int, row: int, image: Image.Image, draw_size: int):
+        key = (level, col, row, draw_size)
+        cached = self._photo_cache.get(key)
+        if cached is not None:
+            self._photo_cache.move_to_end(key)
+            return cached
+        if draw_size != self.pyramid.tile_size:
+            shown = image.resize((draw_size, draw_size), Image.Resampling.BILINEAR)
+        else:
+            shown = image
+        photo = ImageTk.PhotoImage(shown)
+        self._photo_cache[key] = photo
+        if len(self._photo_cache) > PHOTO_CACHE_LIMIT:
+            self._photo_cache.popitem(last=False)
+        return photo
 
     def _draw_tiles(self) -> None:
         width = self.canvas.winfo_width()
@@ -372,22 +598,17 @@ class MapperApp:
         row0 = math.floor((self.pyramid.origin_n - north) / tile_m) - 1
         row1 = math.floor((self.pyramid.origin_n - south) / tile_m) + 1
         scale = mpp / self.metres_per_pixel
-        draw_size = max(1, int(round(self.pyramid.tile_size * scale)))
+        draw_size = min(2048, max(1, int(round(self.pyramid.tile_size * scale))))
 
         for row in range(row0, row1 + 1):
             for col in range(col0, col1 + 1):
-                image = self.pyramid.tile_image(level, col, row)
+                image = self.request_tile(level, col, row)
                 if image is None:
                     continue
                 tile_west = self.pyramid.origin_e + col * tile_m
                 tile_north = self.pyramid.origin_n - row * tile_m
                 x, y = self.world_to_screen(tile_west, tile_north)
-                draw_size = min(draw_size, 2048)
-                if draw_size != self.pyramid.tile_size:
-                    shown = image.resize((draw_size, draw_size), Image.Resampling.BILINEAR)
-                else:
-                    shown = image
-                photo = ImageTk.PhotoImage(shown)
+                photo = self._photo_for(level, col, row, image, draw_size)
                 self._photo_refs.append(photo)
                 self.canvas.create_image(x, y, image=photo, anchor=tk.NW)
 
@@ -423,26 +644,43 @@ class MapperApp:
                     self.canvas.create_polygon(pts, outline=GRID_COLOUR, fill="", width=1)
 
     def _draw_focus(self) -> None:
-        rects = list(self.focus_rects)
-        if self.focus_drag:
-            x0, y0, x1, y1 = self.focus_drag
-            e0, n0 = self.screen_to_world(x0, y0)
-            e1, n1 = self.screen_to_world(x1, y1)
-            rects.append((min(e0, e1), min(n0, n1), max(e0, e1), max(n0, n1)))
-        for min_e, min_n, max_e, max_n in rects:
+        for index, (min_e, min_n, max_e, max_n) in enumerate(self.focus_rects):
             x0, y0 = self.world_to_screen(min_e, max_n)
             x1, y1 = self.world_to_screen(max_e, min_n)
-            self.canvas.create_rectangle(x0, y0, x1, y1, outline=FOCUS_COLOUR, width=2)
+            selected = index == self.focus_selected
+            self.canvas.create_rectangle(
+                x0,
+                y0,
+                x1,
+                y1,
+                outline=FOCUS_SELECTED if selected else FOCUS_COLOUR,
+                width=3 if selected else 2,
+            )
+        if self.focus_drag:
+            x0, y0, x1, y1 = self.focus_drag
+            self.canvas.create_rectangle(x0, y0, x1, y1, outline=FOCUS_COLOUR, width=2, dash=(4, 3))
+
+    def wait_for_tiles(self, timeout_s: float = 3.0) -> None:
+        import time
+
+        self.redraw()
+        self.root.update()
+        deadline = time.time() + timeout_s
+        while self._load_pending and time.time() < deadline:
+            self.root.update()
+            time.sleep(0.01)
+        self.redraw()
+        self.root.update()
 
     def export_view(self, path: str) -> None:
         """Write the current canvas view to a PNG, for tests and screenshots."""
         self.root.update_idletasks()
         self.root.update()
+        self.wait_for_tiles()
         width = max(self.canvas.winfo_width(), 1)
         height = max(self.canvas.winfo_height(), 1)
         image = Image.new("RGB", (width, height), BACKGROUND)
         if self.pyramid:
-            # Rebuild the same mosaic without relying on a screen grab.
             level = self.pyramid.best_level(self.metres_per_pixel)
             mpp = self.pyramid.level_mpp(level)
             tile_m = self.pyramid.tile_size * mpp
@@ -456,7 +694,7 @@ class MapperApp:
             draw_size = max(1, int(round(self.pyramid.tile_size * scale)))
             for row in range(row0, row1 + 1):
                 for col in range(col0, col1 + 1):
-                    tile = self.pyramid.tile_image(level, col, row)
+                    tile = self.pyramid.load_image(level, col, row)
                     if tile is None:
                         continue
                     tile_west = self.pyramid.origin_e + col * tile_m
@@ -485,7 +723,7 @@ def main(argv=None) -> None:
         app.goto_area()
     if args.export_view or args.quit:
         def finish():
-            app.redraw()
+            app.wait_for_tiles()
             if args.export_view:
                 app.export_view(args.export_view)
             if args.quit:

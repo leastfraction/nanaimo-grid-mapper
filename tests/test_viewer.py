@@ -52,6 +52,19 @@ class ViewerTests(unittest.TestCase):
             after = app.screen_to_world(*cursor)
             self.assertAlmostEqual(before[0], after[0], places=6)
             self.assertAlmostEqual(before[1], after[1], places=6)
+            app.wait_for_tiles()
+            # Focus rectangles can be selected, deleted and restored.
+            app.focus_rects = [(429000.0, 5447488.0, 429020.0, 5447500.0)]
+            app.focus_selected = 0
+            app.save_focus_rects()
+            app.delete_selected_focus()
+            self.assertEqual(app.focus_rects, [])
+            app.undo_focus()
+            self.assertEqual(len(app.focus_rects), 1)
+            focus_path = os.path.join(tiles, "focus-areas.json")
+            self.assertTrue(os.path.isfile(focus_path))
+            app.save_focus_rects()
+            self.assertTrue(os.path.isfile(focus_path + ".bak"))
             app.export_view(view)
             root.destroy()
 
