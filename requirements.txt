@@ -1,0 +1,6 @@
+# Milestone 1 needs Pillow. tkinter is part of the Python standard library.
+Pillow>=10.0
+
+# Later milestones: drag-and-drop import and iPhone HEIC photos.
+tkinterdnd2>=0.3.0
+pillow-heif>=0.16.0
