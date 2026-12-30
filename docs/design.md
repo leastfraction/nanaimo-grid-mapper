@@ -179,7 +179,8 @@ Cell hex | Scale 100 m / 328 ft | Place room | Saved
 | Pan and zoom | Wheel zooms around the cursor; the + and − keys zoom around the centre. Space-drag or middle-drag pans in every mode. Zooming does nothing at either limit. Past the finest built level, the app enlarges the existing tiles. |
 | Place room | Click the map to create an empty room, then type its name. Rooms land at the clicked point, with an optional snap to cell centre. Assign initial area from the current area filter. From the Room panel, also create a fast-travel-only room without a map position. |
 | Assign photos | Drag files or folders in from the file manager, or add them through a dialog. Photos dropped onto a room are assigned to it; other drops are imported normally. Located photos appear as markers; photos without GPS stay in Unassigned. Select photos and click a room, or click empty map to create a room there. A manual click also records the location of a photo without GPS. |
-| Draw path | Click a starting room, click map points to add bends, then click the destination room. The path may cross any number of filler cells. Set two-way or one-way and the type: trail, street, bridge, stairs, ferry or custom. An optional chain setting starts the next path from the destination room. |
+| Draw path | Click a starting room or a free map point, click map points to add bends, then click a destination room, click the origin to close a loop, or press Enter or double-click to leave an open end. The path may cross any number of filler cells. Set two-way or one-way and the type: trail, street, bridge, stairs, ferry or custom. An optional chain setting starts the next path from the destination room. While drawing, Ctrl+Z and Backspace remove the last placed node. Esc cancels the unfinished path. |
+| Info | Click a cell to show its ID, state, room details, paths, centre, cell size and photo positions. Click an item in the panel to select it. |
 | Select and edit | Click to select rooms, photos or paths. Drag rooms and path bends; double-click a path segment to add a bend. Arrow keys nudge by 1 m, Shift + arrow moves one cell. Merge rooms, split selected views into a new room, reverse a path, or remove the selection from the project. |
 | Convert cell | Use the cell inspector or right-click menu to turn a filler cell into a room, or a room into a filler cell. Both actions support undo. |
 | Measure | Click successive points to read segment lengths, total distance in metres and feet, and bearing. Esc clears the measurement. |
@@ -189,11 +190,17 @@ Cell hex | Scale 100 m / 328 ft | Place room | Saved
 - Moving a room does not rewrite its photos' capture positions. Attach a photo to only one room.
 - Paths can cross filler cells. Derived filler includes unoccupied cells crossed by paths and filler neighbours of rooms; filler cells can also be added manually.
 - Converting filler to a room creates a room at the cell centre. Converting a room back to filler retains that room, its photos and its paths as inactive project data, excluded from the game export, so converting it back restores everything. Other paths already crossing the cell stay unchanged.
-- Ctrl+Z and Ctrl+Y undo and redo every edit, including removing a room. Removing a room also removes its paths and moves its media to Unassigned.
+- Ctrl+Z and Ctrl+Y undo and redo every edit, including removing a room. Removing a room detaches its paths into loose ends and moves its media to Unassigned.
 
 Paths are explicit. Sharing a cell edge never creates a connection, because a fence or the river may block it, and a ferry connects rooms that are far apart. Exit directions default to the bearing from the room toward the first path segment; either end can have a custom entrance or exit label such as "Cross the bridge". Two rooms may have more than one path between them if the types differ.
 
-The project stores each path's length in metres, its departure bearing at the origin and its arrival bearing at the destination. Those bearings follow the first and last segments, including bends, and are degrees clockwise from true north. A two-way path also stores the return departure and arrival bearings. The mapper does not record visible exits per view. A fast-travel-only room cannot have a walking path. Deleting a room removes its paths, and undo restores both.
+The project stores each path's length in metres, its departure bearing at the origin and its arrival bearing at the destination. Those bearings follow the first and last segments, including bends, and are degrees clockwise from true north. A two-way path also stores the return departure and arrival bearings. The mapper does not record visible exits per view. A fast-travel-only room cannot have a walking path.
+
+Either end of a path may be a room or a free point in metres. A path may start at a free point as well as at a room, so a sketched route can be attached later and so reversing an open path stays valid. `from` and `to` hold room IDs, or null when that end is free; `fromPoint` and `toPoint` then store the free end in metres. Loose ends and loops are allowed in the mapper. Milestone 4 validation flags them as warnings and does not block export. A loose end is drawn as a diamond. Drag a loose end onto a room to attach it. Detach start or Detach end turns an attached end back into a free point at the room. Deleting a room detaches its path ends at the room's last position, and undo restores the attachments.
+
+While a path is being drawn, Ctrl+Z and Backspace remove the last node, one point at a time. After the path is finished, adding, moving or deleting a bend is an undo and redo step. Esc cancels an unfinished path.
+
+The Info tool is a map mode, not a right-click action. Right-click stays free for a later context menu. Info builds a cell-to-path index once, then looks up the clicked cell. A project may name a cell in `cellNames`.
 
 ## Hexagonal grid
 
@@ -356,6 +363,8 @@ The project stores one starting room in `startRoom`. It must be a map room with 
       "id": "p0001",
       "from": "r0001",
       "to": "r0002",
+      "fromPoint": null,
+      "toPoint": null,
       "bidirectional": true,
       "type": "trail",
       "bends": [
@@ -562,11 +571,11 @@ Imported media can stay where they are or be copied into `media/originals`; impo
 | --- | --- | --- |
 | M1: Tiler and viewer | Preprocessing script, coordinate conversion, pan and zoom, area shortcuts, both grid types | Bowen Park and Saysutshun display as one map without visible gaps or seams; cursor coordinates agree with known locations; the viewer runs on Windows and Linux. |
 | M2: Rooms and photos | Project save and autosave, dialog and drag-and-drop import of JPEG/HEIC, place rooms, convert filler cells, assign directional still views, fast-travel modes, areas, undo, import from HTML export | A set of photos, including some without GPS, can be dropped in, arranged into directional room views, closed and reopened unchanged. |
-| M3: Paths | Draw and edit paths, including through filler cells; one-way and two-way, path types, bends, exit labels, measure tool | A ferry path between the waterfront and Saysutshun and a one-way trail save and reload correctly. Implemented: each path stores length and true-north departure and arrival bearings from the first and last segments, including bends. |
+| M3: Paths | Draw and edit paths, including through filler cells; one-way and two-way, path types, bends, exit labels, measure tool, open ends, loops, and the Info tool | A ferry path between the waterfront and Saysutshun and a one-way trail save and reload correctly. Implemented: each path stores length and true-north departure and arrival bearings from the first and last segments, including bends. Loose ends and loops are allowed here and become M4 warnings. |
 | M4: Export and validation | Game JSON, renamed media copies, reference and posterized images, validation panel, example LÖVE loader | The LÖVE reader loads the exported rooms, directional views, exits, fast-travel modes and posterized map; clicking a validation warning selects the affected room, photo or path. |
 | M5: Optional additions | Contours and elevation | Added only if the earlier milestones are in use. |
 
-Validation errors block export: broken references, duplicate IDs, no starting room, a starting room that has been converted to filler, and a room without a position unless it is fast-travel only. Warnings allow export after review: rooms unreachable by walking paths from the starting room, rooms from which the player cannot return because of one-way paths, rooms with no media, missing media files, unassigned photos, views without a heading, and positioned rooms outside the imagery. Fast-travel-only rooms do not warn about missing walking paths.
+Validation errors block export: broken references, duplicate IDs, no starting room, a starting room that has been converted to filler, and a room without a position unless it is fast-travel only. Warnings allow export after review: rooms unreachable by walking paths from the starting room, rooms from which the player cannot return because of one-way paths, rooms with no media, missing media files, unassigned photos, views without a heading, positioned rooms outside the imagery, and paths with a loose end or a loop. Fast-travel-only rooms do not warn about missing walking paths.
 
 ## Decisions
 

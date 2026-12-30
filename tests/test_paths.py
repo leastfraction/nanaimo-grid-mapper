@@ -6,7 +6,17 @@ import os
 import tempfile
 import unittest
 
-from app.paths import add_path, path_length_m, refresh_path_metrics, reverse_path, true_bearing_deg
+from app.paths import (
+    add_path,
+    attach_end,
+    build_path_cell_index,
+    cell_of_point,
+    detach_end,
+    path_length_m,
+    refresh_path_metrics,
+    reverse_path,
+    true_bearing_deg,
+)
 from app.project import load_project, new_project, place_room, remove_room, save_project
 
 
@@ -64,7 +74,9 @@ class PathTests(unittest.TestCase):
         self.assertFalse(by_id[trail["id"]]["bidirectional"])
         self.assertEqual(by_id[ferry["id"]]["lengthM"], ferry["lengthM"])
         remove_room(loaded, water["id"])
-        self.assertEqual(loaded["paths"], [])
+        self.assertEqual(len(loaded["paths"]), 2)
+        self.assertTrue(all(path.get("from") is None or path.get("to") is None for path in loaded["paths"]))
+        self.assertTrue(all(path.get("lengthM") for path in loaded["paths"]))
 
     def test_refresh_uses_current_room_positions(self):
         project = new_project()
@@ -84,10 +96,12 @@ class PathTests(unittest.TestCase):
         add_path(project, water["id"], island["id"], path_type="trail", bidirectional=False)
         snapshot = copy.deepcopy(project)
         remove_room(project, water["id"])
-        self.assertEqual(project["paths"], [])
+        self.assertEqual(len(project["paths"]), 2)
+        self.assertTrue(all(path.get("from") is None for path in project["paths"]))
         project = snapshot
         self.assertEqual(len(project["paths"]), 2)
         self.assertEqual({path["type"] for path in project["paths"]}, {"ferry", "trail"})
+        self.assertTrue(all(path.get("from") == water["id"] for path in project["paths"]))
 
     def test_reverse_swaps_ends_and_bends(self):
         project = new_project()
@@ -98,6 +112,77 @@ class PathTests(unittest.TestCase):
         self.assertEqual(path["from"], b["id"])
         self.assertEqual(path["to"], a["id"])
         self.assertEqual(path["bends"], [[430050.0, 5447050.0]])
+
+    def test_open_and_loop_paths_round_trip(self):
+        folder = tempfile.mkdtemp(prefix="nanaimo-open-")
+        path = os.path.join(folder, "world.project.json")
+        project = new_project()
+        room = place_room(project, "Waterfront", [431200.0, 5448200.0], "waterfront")
+        opened = add_path(
+            project,
+            room["id"],
+            None,
+            bends=[[431260.0, 5448200.0]],
+            path_type="trail",
+            bidirectional=False,
+            to_point=[431320.0, 5448260.0],
+        )
+        loop = add_path(
+            project,
+            room["id"],
+            room["id"],
+            bends=[[431200.0, 5448300.0], [431280.0, 5448300.0], [431280.0, 5448200.0]],
+            path_type="trail",
+        )
+        free = add_path(
+            project,
+            None,
+            None,
+            bends=[[431400.0, 5448100.0]],
+            from_point=[431360.0, 5448100.0],
+            to_point=[431460.0, 5448140.0],
+        )
+        self.assertIsNone(opened["to"])
+        self.assertEqual(opened["toPoint"], [431320.0, 5448260.0])
+        self.assertGreater(opened["lengthM"], 0)
+        self.assertIsNotNone(opened["departureBearingDeg"])
+        self.assertEqual(loop["from"], loop["to"])
+        self.assertGreater(loop["lengthM"], 0)
+        self.assertIsNone(free["from"])
+        save_project(path, project)
+        loaded = load_project(path)
+        by_id = {item["id"]: item for item in loaded["paths"]}
+        self.assertEqual(by_id[opened["id"]]["toPoint"], [431320.0, 5448260.0])
+        self.assertEqual(by_id[loop["id"]]["from"], room["id"])
+        self.assertEqual(by_id[loop["id"]]["to"], room["id"])
+        self.assertEqual(by_id[free["id"]]["fromPoint"], [431360.0, 5448100.0])
+        self.assertEqual(by_id[opened["id"]]["lengthM"], opened["lengthM"])
+
+    def test_attach_and_detach_loose_end(self):
+        project = new_project()
+        start = place_room(project, "Start", [430000.0, 5447000.0], "bowen-park")
+        finish = place_room(project, "Finish", [430200.0, 5447000.0], "bowen-park")
+        path = add_path(project, start["id"], None, to_point=[430180.0, 5447000.0])
+        attach_end(project, path["id"], "to", finish["id"])
+        self.assertEqual(path["to"], finish["id"])
+        self.assertIsNone(path["toPoint"])
+        self.assertAlmostEqual(path["lengthM"], 200.0, places=2)
+        detach_end(project, path["id"], "to")
+        self.assertIsNone(path["to"])
+        self.assertEqual(path["toPoint"], [430200.0, 5447000.0])
+
+    def test_cell_lookup_includes_crossing_path(self):
+        project = new_project()
+        # Default hex origin is E 429000, N 5450500, cell size 100 m.
+        west = place_room(project, "West", [429000.0, 5450500.0], "bowen-park")
+        east = place_room(project, "East", [429300.0, 5450500.0], "bowen-park")
+        path = add_path(project, west["id"], east["id"], path_type="street")
+        index = build_path_cell_index(project, "hex")
+        middle = cell_of_point(project, 429150.0, 5450500.0, "hex")
+        self.assertIn(path["id"], index.get(middle, []))
+        self.assertIn(path["id"], index.get(cell_of_point(project, 429000.0, 5450500.0, "hex"), []))
+        empty = cell_of_point(project, 429150.0, 5450800.0, "hex")
+        self.assertNotIn(path["id"], index.get(empty, []))
 
 
 if __name__ == "__main__":

@@ -242,12 +242,14 @@ def set_view_heading(view: dict, heading: float | None) -> None:
 
 
 def remove_room(project: dict, room_id: str) -> None:
-    project["rooms"] = [room for room in project["rooms"] if room["id"] != room_id]
+    room = find_room(project, room_id)
+    position = list(room["position"]) if room and room.get("position") else None
+    project["rooms"] = [item for item in project["rooms"] if item["id"] != room_id]
     if project.get("startRoom") == room_id:
         project["startRoom"] = None
-    project["paths"] = [
-        path for path in project.get("paths", []) if path.get("from") != room_id and path.get("to") != room_id
-    ]
+    from app.paths import detach_room_paths
+
+    detach_room_paths(project, room_id, position)
 
 
 def convert_room_to_filler(project: dict, room_id: str) -> None:
@@ -312,20 +314,10 @@ def derived_filler_cells(project: dict) -> set[tuple[int, int]]:
         filler.add(
             point_to_hex(item["position"][0], item["position"][1], cell_size(project), grid["originE"], grid["originN"])
         )
-    from app.paths import path_points
+    from app.paths import cells_crossed_by_path
 
-    step = max(5.0, cell_size(project) / 4.0)
     for path in project.get("paths", []):
-        points = path_points(project, path)
-        for index in range(len(points) - 1):
-            a, b = points[index], points[index + 1]
-            length = ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
-            samples = max(1, int(length / step))
-            for sample in range(samples + 1):
-                t = sample / samples
-                easting = a[0] + (b[0] - a[0]) * t
-                northing = a[1] + (b[1] - a[1]) * t
-                filler.add(point_to_hex(easting, northing, cell_size(project), grid["originE"], grid["originN"]))
+        filler.update(cells_crossed_by_path(project, path, "hex"))
     return filler - occupied
 
 

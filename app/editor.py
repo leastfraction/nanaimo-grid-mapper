@@ -38,13 +38,19 @@ from app.project import (
     start_room_error,
     unassigned_media,
 )
-from app.geo import format_distance
-from app.grid import hex_centre, point_to_hex
+from app.geo import format_distance, format_metres_feet, utm_to_latlon
+from app.grid import hex_centre, hex_id, point_to_hex, square_id
 from app.paths import (
     PATH_TYPES,
     add_path,
+    attach_end,
+    build_path_cell_index,
+    cell_of_point,
+    detach_end,
     distance_to_segment,
+    end_position,
     find_path,
+    move_free_end,
     path_block_reason,
     path_length_m,
     path_points,
@@ -75,8 +81,12 @@ class ProjectEditor:
         self.selected_path = None
         self.selected_bend = None
         self.path_from = None
+        self.path_start_point = None
         self.path_bends = []
         self.measure_points = []
+        self.info_cell = None
+        self._path_cell_index = {}
+        self._end_drag = None
         self.chain_paths = tk.BooleanVar(value=False)
         self.path_two_way = tk.BooleanVar(value=True)
         self.path_type = tk.StringVar(value="trail")
@@ -133,6 +143,7 @@ class ProjectEditor:
             ("convert", "Convert cell"),
             ("path", "Draw path"),
             ("measure", "Measure"),
+            ("info", "Info"),
         ):
             ttk.Radiobutton(tools, text=label, variable=self.tool, value=value).pack(anchor=tk.W)
         ttk.Checkbutton(panel, text="Copy photos into project", variable=self.copy_photos).pack(anchor=tk.W, pady=(6, 0))
@@ -149,6 +160,23 @@ class ProjectEditor:
         self.path_list.bind("<<ListboxSelect>>", self.on_path_select)
         self.path_status = ttk.Label(panel, text="", wraplength=250)
         self.path_status.pack(anchor=tk.W)
+        info = ttk.LabelFrame(panel, text="Cell info", padding=4)
+        info.pack(fill=tk.X, pady=(4, 0))
+        self.info_text = tk.Text(info, height=8, wrap=tk.WORD, width=28)
+        self.info_text.pack(fill=tk.X)
+        self.info_text.config(state=tk.DISABLED)
+        self.info_rooms = tk.Listbox(info, exportselection=False, height=2)
+        self.info_rooms.pack(fill=tk.X, pady=(2, 0))
+        self.info_paths = tk.Listbox(info, exportselection=False, height=3)
+        self.info_paths.pack(fill=tk.X, pady=(2, 0))
+        self.info_photos = tk.Listbox(info, exportselection=False, height=2)
+        self.info_photos.pack(fill=tk.X, pady=(2, 0))
+        self.info_rooms.bind("<<ListboxSelect>>", self.on_info_room)
+        self.info_paths.bind("<<ListboxSelect>>", self.on_info_path)
+        self.info_photos.bind("<<ListboxSelect>>", self.on_info_photo)
+        self._info_room_ids = []
+        self._info_path_ids = []
+        self._info_photo_ids = []
 
         inspector = ttk.LabelFrame(panel, text="Inspector", padding=4)
         inspector.pack(fill=tk.X, pady=(4, 0))
@@ -188,6 +216,8 @@ class ProjectEditor:
         ttk.Entry(inspector, textvariable=self.return_label_var).pack(fill=tk.X)
         ttk.Button(inspector, text="Apply", command=self.apply_inspector).pack(fill=tk.X, pady=3)
         ttk.Button(inspector, text="Reverse path", command=self.reverse_selected_path).pack(fill=tk.X, pady=2)
+        ttk.Button(inspector, text="Detach start", command=lambda: self.detach_selected_end("from")).pack(fill=tk.X, pady=1)
+        ttk.Button(inspector, text="Detach end", command=lambda: self.detach_selected_end("to")).pack(fill=tk.X, pady=1)
         ttk.Button(inspector, text="Set as starting room", command=self.make_start_room).pack(fill=tk.X, pady=2)
         ttk.Button(inspector, text="Remove from project", command=self.remove_selected).pack(fill=tk.X)
         self.start_label = ttk.Label(inspector, text="Starting room: none")
@@ -222,8 +252,9 @@ class ProjectEditor:
         self.app.root.bind("<Control-y>", self.redo)
         self.app.root.bind("<Control-s>", lambda _e: self.save_now())
         self.app.root.bind("<Escape>", lambda _e: self.cancel_draft())
+        self.app.root.bind("<Return>", self.finish_open_path)
         self.app.root.bind("<Delete>", self.on_delete)
-        self.app.root.bind("<BackSpace>", self.on_delete)
+        self.app.root.bind("<BackSpace>", self.on_backspace)
         self.app.canvas.bind("<Double-Button-1>", self.on_double_click)
 
     def _enable_drop(self) -> None:
@@ -275,8 +306,10 @@ class ProjectEditor:
         self.selected_media = None
         self.selected_path = None
         self.path_from = None
+        self.path_start_point = None
         self.path_bends = []
         self.measure_points = []
+        self.info_cell = None
         self.refresh()
         self.save_label.config(text="Opened")
 
@@ -288,7 +321,26 @@ class ProjectEditor:
         if len(self._undo) > 40:
             self._undo.pop(0)
 
+    def drawing_path(self) -> bool:
+        return self.path_from is not None or self.path_start_point is not None
+
+    def undo_draft_node(self) -> None:
+        if self.path_bends:
+            self.path_bends.pop()
+        else:
+            self.path_from = None
+            self.path_start_point = None
+        count = len(self.path_bends)
+        if self.drawing_path():
+            self.path_status.config(text=f"{count} bend(s). Ctrl+Z removes the last node. Enter finishes an open end.")
+        else:
+            self.path_status.config(text="Path drawing cancelled.")
+        self.app.redraw()
+
     def undo(self, _event=None):
+        if self.drawing_path():
+            self.undo_draft_node()
+            return "break"
         if not self._undo:
             return
         self._redo.append(copy.deepcopy(self.project))
@@ -298,6 +350,8 @@ class ProjectEditor:
         return "break"
 
     def redo(self, _event=None):
+        if self.drawing_path():
+            return "break"
         if not self._redo:
             return
         self._undo.append(copy.deepcopy(self.project))
@@ -450,6 +504,9 @@ class ProjectEditor:
             return True
         if self.tool.get() == "path":
             self.path_click(easting, northing)
+            return True
+        if self.tool.get() == "info":
+            self.show_cell_info(easting, northing)
             return True
         if self.tool.get() == "measure":
             self.measure_points.append([easting, northing])
@@ -737,7 +794,9 @@ class ProjectEditor:
         self.path_list.delete(0, tk.END)
         for path in self.project.get("paths", []):
             way = "two-way" if path.get("bidirectional") else "one-way"
-            self.path_list.insert(tk.END, f"{path['id']}  {path['from']}→{path['to']}  {path.get('type')}  {way}")
+            start = path.get("from") or "open"
+            finish = path.get("to") or "open"
+            self.path_list.insert(tk.END, f"{path['id']}  {start}→{finish}  {path.get('type')}  {way}")
             if path["id"] == self.selected_path:
                 self.path_list.selection_set(tk.END)
         if self.selected_path and find_path(self.project, self.selected_path) is None:
@@ -748,6 +807,9 @@ class ProjectEditor:
             self.refresh_views(room)
         elif self.selected_path:
             self.fill_path_inspector()
+        self.rebuild_path_index()
+        if self.info_cell is not None:
+            self.fill_cell_info(self.info_cell)
         self.app.redraw()
 
     def refresh_views(self, room: dict) -> None:
@@ -930,59 +992,125 @@ class ProjectEditor:
 
     def path_click(self, easting: float, northing: float) -> None:
         room = self.room_near(easting, northing)
-        if self.path_from is None:
-            if room is None:
-                self.path_status.config(text="Click a starting room, then bends, then the destination room.")
-                return
-            reason = path_block_reason(self.project, room["id"])
-            if reason:
-                messagebox.showinfo("Draw path", reason)
-                return
-            self.path_from = room["id"]
-            self.path_bends = []
-            self.path_status.config(text=f"From {room['name']}. Click bends, then the destination room.")
-            self.app.redraw()
-            return
-        if room is not None and room["id"] != self.path_from:
-            reason = path_block_reason(self.project, room["id"])
-            if reason:
-                messagebox.showinfo("Draw path", reason)
-                return
-            self.push_undo()
-            try:
-                path = add_path(
-                    self.project,
-                    self.path_from,
-                    room["id"],
-                    bends=self.path_bends,
-                    path_type=self.path_type.get().strip() or "trail",
-                    bidirectional=bool(self.path_two_way.get()),
-                )
-            except ValueError as error:
-                self._undo.pop()
-                messagebox.showinfo("Draw path", str(error))
-                return
-            self.selected_path = path["id"]
-            if self.chain_paths.get():
+        if not self.drawing_path():
+            if room is not None:
+                reason = path_block_reason(self.project, room["id"])
+                if reason:
+                    messagebox.showinfo("Draw path", reason)
+                    return
                 self.path_from = room["id"]
+                self.path_start_point = None
                 self.path_bends = []
-                self.path_status.config(text=f"From {room['name']}. Click the next destination.")
+                self.path_status.config(
+                    text=f"From {room['name']}. Click bends, a room, or Enter to leave an open end."
+                )
             else:
                 self.path_from = None
+                self.path_start_point = [easting, northing]
                 self.path_bends = []
-            self.refresh()
-            self.schedule_save()
+                self.path_status.config(text="From an open point. Click bends, a room, or Enter to finish.")
+            self.app.redraw()
+            return
+        if self._closes_loop(easting, northing, room):
+            if not self.path_bends:
+                self.path_status.config(text="Add at least one bend before closing a loop.")
+                return
+            self.commit_path(to_id=self.path_from, to_point=None if self.path_from else self.path_start_point)
+            return
+        if room is not None:
+            reason = path_block_reason(self.project, room["id"])
+            if reason:
+                messagebox.showinfo("Draw path", reason)
+                return
+            self.commit_path(to_id=room["id"])
             return
         self.path_bends.append([easting, northing])
-        self.path_status.config(text=f"{len(self.path_bends)} bend(s). Click the destination room.")
+        self.path_status.config(
+            text=f"{len(self.path_bends)} bend(s). Click a room, the origin, or Enter to finish."
+        )
         self.app.redraw()
+
+    def _closes_loop(self, easting: float, northing: float, room) -> bool:
+        if self.path_from and room is not None and room["id"] == self.path_from:
+            return True
+        if self.path_start_point and room is None:
+            limit = 18.0 * self.app.metres_per_pixel
+            dx = easting - self.path_start_point[0]
+            dy = northing - self.path_start_point[1]
+            return (dx * dx + dy * dy) ** 0.5 <= limit
+        return False
+
+    def commit_path(self, to_id: str | None = None, to_point: list | None = None) -> None:
+        self.push_undo()
+        try:
+            path = add_path(
+                self.project,
+                self.path_from,
+                to_id,
+                bends=self.path_bends,
+                path_type=self.path_type.get().strip() or "trail",
+                bidirectional=bool(self.path_two_way.get()),
+                from_point=self.path_start_point,
+                to_point=to_point,
+            )
+        except ValueError as error:
+            self._undo.pop()
+            messagebox.showinfo("Draw path", str(error))
+            return
+        self.selected_path = path["id"]
+        chain_room = to_id if self.chain_paths.get() else None
+        self.path_from = chain_room
+        self.path_start_point = None
+        self.path_bends = []
+        if chain_room:
+            room = find_room(self.project, chain_room)
+            name = room["name"] if room else chain_room
+            self.path_status.config(text=f"From {name}. Click the next destination.")
+        self.refresh()
+        self.schedule_save()
+
+    def finish_open_path(self, _event=None):
+        if not self.drawing_path():
+            return None
+        if self.path_bends:
+            end = list(self.path_bends[-1])
+            bends = self.path_bends[:-1]
+        else:
+            self.path_status.config(text="Add a bend, or click a room, before finishing an open end.")
+            return "break"
+        self.path_bends = bends
+        self.commit_path(to_point=end)
+        return "break"
 
     def cancel_draft(self) -> None:
         self.path_from = None
+        self.path_start_point = None
         self.path_bends = []
         self.measure_points = []
         self.path_status.config(text="")
         self.app.redraw()
+
+    def detach_selected_end(self, which: str) -> None:
+        if not self.project or not self.selected_path:
+            return
+        path = find_path(self.project, self.selected_path)
+        if path is None or not path.get(which):
+            return
+        self.push_undo()
+        try:
+            detach_end(self.project, path["id"], which)
+        except ValueError as error:
+            self._undo.pop()
+            messagebox.showinfo("Detach", str(error))
+            return
+        self.refresh()
+        self.schedule_save()
+
+    def on_backspace(self, _event=None):
+        if self.drawing_path():
+            self.undo_draft_node()
+            return "break"
+        return self.on_delete()
 
     def refresh_measure(self) -> None:
         points = self.measure_points
@@ -1032,6 +1160,12 @@ class ProjectEditor:
             self._bend_drag = bend
             self._drag_undo = False
             return True
+        end = self.free_end_at(x, y)
+        if end is not None:
+            self.select_path(end[0])
+            self._end_drag = end
+            self._drag_undo = False
+            return True
         if self.tool.get() == "pan":
             easting, northing = self.app.screen_to_world(x, y)
             room = self.room_near(easting, northing)
@@ -1043,6 +1177,14 @@ class ProjectEditor:
         return False
 
     def drag_bend(self, x: float, y: float) -> bool:
+        if self._end_drag is not None:
+            if not self._drag_undo:
+                self.push_undo()
+                self._drag_undo = True
+            easting, northing = self.app.screen_to_world(x, y)
+            move_free_end(self.project, self._end_drag[0], self._end_drag[1], [easting, northing])
+            self.app.schedule_redraw()
+            return True
         if self._bend_drag is not None and self.selected_path:
             path = find_path(self.project, self.selected_path)
             if path is None:
@@ -1070,11 +1212,24 @@ class ProjectEditor:
         return False
 
     def end_bend_drag(self) -> bool:
-        if self._bend_drag is None and not self._room_drag:
+        if self._bend_drag is None and not self._room_drag and self._end_drag is None:
             return False
         moved = bool(getattr(self, "_drag_undo", False))
+        if self._end_drag is not None and moved:
+            path_id, which = self._end_drag
+            path = find_path(self.project, path_id)
+            point = end_position(self.project, path, which) if path else None
+            if point is not None:
+                # Attach when the free end is dropped on a room.
+                room = self.room_near(point[0], point[1])
+                if room is not None:
+                    try:
+                        attach_end(self.project, path_id, which, room["id"])
+                    except ValueError as error:
+                        messagebox.showinfo("Attach", str(error))
         self._bend_drag = None
         self._room_drag = None
+        self._end_drag = None
         self._drag_undo = False
         if moved:
             self.refresh()
@@ -1083,6 +1238,9 @@ class ProjectEditor:
 
     def on_double_click(self, event) -> None:
         if not self.project:
+            return
+        if self.drawing_path():
+            self.finish_open_path()
             return
         path = self.path_at(event.x, event.y)
         if path is None:
@@ -1138,20 +1296,34 @@ class ProjectEditor:
             label = path.get("exitLabel")
             if label:
                 canvas.create_text(screen[0][0] + 8, screen[0][1] + 12, text=label, fill="#ffffff", anchor=tk.NW)
+            for which, point in (("from", points[0]), ("to", points[-1])):
+                if path.get(which):
+                    continue
+                ex, ey = self.app.world_to_screen(point[0], point[1])
+                canvas.create_polygon(
+                    ex, ey - 8, ex + 8, ey, ex, ey + 8, ex - 8, ey,
+                    fill="#1c242c", outline="#ff7ad9", width=2,
+                )
             if selected:
                 for index, bend in enumerate(path.get("bends") or []):
                     bx, by = self.app.world_to_screen(bend[0], bend[1])
                     outline = "#ffffff" if index == self.selected_bend else "#ffe08a"
                     canvas.create_rectangle(bx - 5, by - 5, bx + 5, by + 5, fill="#1c242c", outline=outline, width=2)
+        draft_start = None
         if self.path_from:
             room = find_room(self.project, self.path_from)
             if room and room.get("position"):
-                draft = [room["position"], *self.path_bends]
-                screen = [self.app.world_to_screen(point[0], point[1]) for point in draft]
-                if len(screen) >= 2:
-                    canvas.create_line(*[coord for point in screen for coord in point], fill="#ffe08a", dash=(4, 3), width=2)
-                for point in screen:
-                    canvas.create_oval(point[0] - 4, point[1] - 4, point[0] + 4, point[1] + 4, outline="#ffe08a")
+                draft_start = room["position"]
+        elif self.path_start_point:
+            draft_start = self.path_start_point
+        if draft_start is not None:
+            draft = [draft_start, *self.path_bends]
+            screen = [self.app.world_to_screen(point[0], point[1]) for point in draft]
+            if len(screen) >= 2:
+                canvas.create_line(*[coord for point in screen for coord in point], fill="#ffe08a", dash=(4, 3), width=2)
+            for point in screen:
+                canvas.create_oval(point[0] - 4, point[1] - 4, point[0] + 4, point[1] + 4, outline="#ffe08a")
+        self.draw_info_cell()
 
     def _draw_arrow(self, start, end, colour: str) -> None:
         import math
@@ -1183,3 +1355,166 @@ class ProjectEditor:
             b = self.measure_points[index + 1]
             mid = ((screen[index][0] + screen[index + 1][0]) / 2, (screen[index][1] + screen[index + 1][1]) / 2)
             canvas.create_text(mid[0], mid[1] - 8, text=format_distance(segment_length(a, b)), fill="#ffffff")
+
+    def free_end_at(self, x: float, y: float):
+        if not self.project:
+            return None
+        paths = self.project.get("paths", [])
+        if self.selected_path:
+            selected = find_path(self.project, self.selected_path)
+            paths = [selected] + [path for path in paths if path["id"] != self.selected_path] if selected else paths
+        for path in paths:
+            if path is None:
+                continue
+            for which in ("from", "to"):
+                if path.get(which):
+                    continue
+                point = end_position(self.project, path, which)
+                if point is None:
+                    continue
+                px, py = self.app.world_to_screen(point[0], point[1])
+                if (px - x) ** 2 + (py - y) ** 2 <= 12 ** 2:
+                    return path["id"], which
+        return None
+
+    def grid_kind(self) -> str:
+        return self.app.grid_type.get() if getattr(self.app, "grid_type", None) else "hex"
+
+    def rebuild_path_index(self) -> None:
+        if not self.project:
+            self._path_cell_index = {}
+            return
+        self._path_cell_index = build_path_cell_index(self.project, self.grid_kind())
+
+    def cell_id_for(self, cell: tuple) -> str:
+        if self.grid_kind() == "square":
+            return square_id(cell[0], cell[1])
+        return hex_id(cell[0], cell[1])
+
+    def cell_centre(self, cell: tuple) -> tuple[float, float]:
+        grid = self.project["grid"]
+        size = float(grid["cellSizeM"])
+        if self.grid_kind() == "square":
+            return (
+                grid["originE"] + (cell[0] + 0.5) * size,
+                grid["originN"] + (cell[1] + 0.5) * size,
+            )
+        return hex_centre(cell[0], cell[1], size, grid["originE"], grid["originN"])
+
+    def show_cell_info(self, easting: float, northing: float) -> None:
+        self.info_cell = cell_of_point(self.project, easting, northing, self.grid_kind())
+        self.rebuild_path_index()
+        self.fill_cell_info(self.info_cell)
+        self.app.redraw()
+
+    def fill_cell_info(self, cell: tuple) -> None:
+        cell_id = self.cell_id_for(cell)
+        name = (self.project.get("cellNames") or {}).get(cell_id)
+        centre = self.cell_centre(cell)
+        lat, lon = utm_to_latlon(centre[0], centre[1])
+        size = float(self.project["grid"]["cellSizeM"])
+        rooms = []
+        for room in self.project["rooms"]:
+            if not room.get("position"):
+                continue
+            if cell_of_point(self.project, room["position"][0], room["position"][1], self.grid_kind()) == cell:
+                rooms.append(room)
+        filler = False
+        if self.grid_kind() == "hex":
+            filler = cell in derived_filler_cells(self.project)
+        else:
+            filler = any(
+                cell_of_point(self.project, item["position"][0], item["position"][1], "square") == cell
+                for item in self.project.get("filler", [])
+            )
+        if rooms:
+            kind = "room"
+        elif filler:
+            kind = "filler"
+        else:
+            kind = "empty"
+        lines = [
+            f"{cell_id}" + (f"  {name}" if name else ""),
+            f"State: {kind}",
+            f"Centre: E {centre[0]:.1f}  N {centre[1]:.1f}",
+            f"{lat:.6f}, {lon:.6f}",
+            f"Cell size: {format_metres_feet(size)}",
+        ]
+        start = self.project.get("startRoom")
+        for room in rooms:
+            photos = {view["media"] for view in room.get("views", [])}
+            area = room.get("area") or ""
+            for item in self.project["areas"]:
+                if item["id"] == room.get("area"):
+                    area = item["name"]
+            lines.append(
+                f"{room['name']}: {area}, {room.get('fast_travel')}, "
+                f"{'starting room, ' if room['id'] == start else ''}"
+                f"{len(room.get('views', []))} views, {len(photos)} photos"
+            )
+        self.info_text.config(state=tk.NORMAL)
+        self.info_text.delete("1.0", tk.END)
+        self.info_text.insert("1.0", "\n".join(lines))
+        self.info_text.config(state=tk.DISABLED)
+
+        self.info_rooms.delete(0, tk.END)
+        self._info_room_ids = []
+        for room in rooms:
+            self.info_rooms.insert(tk.END, f"Room  {room['id']}  {room['name']}")
+            self._info_room_ids.append(room["id"])
+
+        self.info_paths.delete(0, tk.END)
+        self._info_path_ids = []
+        for path_id in self._path_cell_index.get(cell, []):
+            path = find_path(self.project, path_id)
+            if path is None:
+                continue
+            way = "two-way" if path.get("bidirectional") else "one-way"
+            start_end = path.get("from") or "open"
+            finish = path.get("to") or "open"
+            self.info_paths.insert(tk.END, f"{path_id}  {path.get('type')}  {way}  {start_end}→{finish}")
+            self._info_path_ids.append(path_id)
+
+        self.info_photos.delete(0, tk.END)
+        self._info_photo_ids = []
+        for media in self.project["media"]:
+            position = media_position(media)
+            if not position:
+                continue
+            if cell_of_point(self.project, position[0], position[1], self.grid_kind()) != cell:
+                continue
+            self.info_photos.insert(tk.END, f"Photo  {media.get('label') or media['id']}")
+            self._info_photo_ids.append(media["id"])
+
+    def on_info_room(self, _event=None) -> None:
+        selection = self.info_rooms.curselection()
+        if not selection:
+            return
+        room = find_room(self.project, self._info_room_ids[selection[0]])
+        if room:
+            self.select_room(room)
+
+    def on_info_path(self, _event=None) -> None:
+        selection = self.info_paths.curselection()
+        if selection:
+            self.select_path(self._info_path_ids[selection[0]])
+
+    def on_info_photo(self, _event=None) -> None:
+        selection = self.info_photos.curselection()
+        if selection:
+            self.select_media(self._info_photo_ids[selection[0]], centre=False)
+
+    def draw_info_cell(self) -> None:
+        if self.info_cell is None or not self.project:
+            return
+        from app.grid import hex_corners, square_corners
+
+        grid = self.project["grid"]
+        size = float(grid["cellSizeM"])
+        if self.grid_kind() == "square":
+            corners = square_corners(self.info_cell[0], self.info_cell[1], size, grid["originE"], grid["originN"])
+        else:
+            corners = hex_corners(self.info_cell[0], self.info_cell[1], size, grid["originE"], grid["originN"])
+        screen = [self.app.world_to_screen(point[0], point[1]) for point in corners]
+        flat = [coord for point in screen for coord in point]
+        self.app.canvas.create_polygon(*flat, outline="#9ad0ff", fill="", width=2)

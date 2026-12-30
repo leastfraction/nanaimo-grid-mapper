@@ -82,10 +82,31 @@ class PathEditorTests(unittest.TestCase):
             editor.load_from(os.path.join(project_dir, "world.project.json"))
             editor.selected_room = water["id"]
             editor.remove_selected()
-            self.assertEqual(editor.project["paths"], [])
+            self.assertEqual(len(editor.project["rooms"]), 1)
+            self.assertTrue(all(path.get("from") != water["id"] and path.get("to") != water["id"] for path in editor.project["paths"]))
             editor.undo()
             self.assertEqual(len(editor.project["paths"]), 2)
             self.assertEqual(len(editor.project["rooms"]), 2)
+
+            app.metres_per_pixel = 1.0
+            editor.tool.set("path")
+            editor.path_click(water["position"][0], water["position"][1])
+            editor.path_click(431240.0, 5448240.0)
+            editor.path_click(431280.0, 5448280.0)
+            self.assertEqual(len(editor.path_bends), 2)
+            editor.undo()
+            self.assertEqual(len(editor.path_bends), 1)
+            editor.on_backspace()
+            self.assertEqual(editor.path_bends, [])
+            editor.path_click(431240.0, 5448240.0)
+            editor.finish_open_path()
+            opened = editor.project["paths"][-1]
+            self.assertIsNone(opened["to"])
+            self.assertIsNotNone(opened["toPoint"])
+            editor.undo()
+            self.assertEqual(len(editor.project["paths"]), 2)
+            editor.redo()
+            self.assertEqual(len(editor.project["paths"]), 3)
             app.close_app()
         finally:
             shutil.rmtree(work, ignore_errors=True)
