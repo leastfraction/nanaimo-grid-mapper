@@ -45,6 +45,7 @@ def new_project(tiles: str | None = "tiles/tiles.json") -> dict:
         "nextRoomNumber": 1,
         "nextViewNumber": 1,
         "nextMediaNumber": 1,
+        "nextPathNumber": 1,
         "areas": copy.deepcopy(DEFAULT_AREAS),
         "rooms": [],
         "media": [],
@@ -311,6 +312,20 @@ def derived_filler_cells(project: dict) -> set[tuple[int, int]]:
         filler.add(
             point_to_hex(item["position"][0], item["position"][1], cell_size(project), grid["originE"], grid["originN"])
         )
+    from app.paths import path_points
+
+    step = max(5.0, cell_size(project) / 4.0)
+    for path in project.get("paths", []):
+        points = path_points(project, path)
+        for index in range(len(points) - 1):
+            a, b = points[index], points[index + 1]
+            length = ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
+            samples = max(1, int(length / step))
+            for sample in range(samples + 1):
+                t = sample / samples
+                easting = a[0] + (b[0] - a[0]) * t
+                northing = a[1] + (b[1] - a[1]) * t
+                filler.add(point_to_hex(easting, northing, cell_size(project), grid["originE"], grid["originN"]))
     return filler - occupied
 
 
@@ -319,6 +334,9 @@ def save_project(path: str, project: dict) -> None:
     os.makedirs(folder, exist_ok=True)
     backup_dir = os.path.join(folder, "backups")
     os.makedirs(backup_dir, exist_ok=True)
+    from app.paths import refresh_all_paths
+
+    refresh_all_paths(project)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(project, handle, indent=2)
@@ -349,6 +367,10 @@ def load_project(path: str) -> dict:
     project.setdefault("inactiveRooms", [])
     project.setdefault("filler", [])
     project.setdefault("paths", [])
+    project.setdefault("nextPathNumber", 1)
+    from app.paths import refresh_all_paths
+
+    refresh_all_paths(project)
     return project
 
 

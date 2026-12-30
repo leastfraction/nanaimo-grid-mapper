@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Jason Donnelly (leastfraction)
 # SPDX-License-Identifier: MIT
-"""Milestone 2 project editing: rooms, photos, views and undo."""
+"""Project editing: rooms, photos, views, paths and undo."""
 
 from __future__ import annotations
 
@@ -38,7 +38,23 @@ from app.project import (
     start_room_error,
     unassigned_media,
 )
+from app.geo import format_distance
 from app.grid import hex_centre, point_to_hex
+from app.paths import (
+    PATH_TYPES,
+    add_path,
+    distance_to_segment,
+    find_path,
+    path_block_reason,
+    path_length_m,
+    path_points,
+    refresh_all_paths,
+    refresh_path_metrics,
+    remove_path,
+    reverse_path,
+    segment_length,
+    true_bearing_deg,
+)
 
 ROOM_COLOUR = "#ffb347"
 PHOTO_COLOUR = "#4dd2ff"
@@ -56,6 +72,19 @@ class ProjectEditor:
         self.snap_cells = tk.BooleanVar(value=False)
         self.selected_room = None
         self.selected_media = None
+        self.selected_path = None
+        self.selected_bend = None
+        self.path_from = None
+        self.path_bends = []
+        self.measure_points = []
+        self.chain_paths = tk.BooleanVar(value=False)
+        self.path_two_way = tk.BooleanVar(value=True)
+        self.path_type = tk.StringVar(value="trail")
+        self.exit_label_var = tk.StringVar()
+        self.return_label_var = tk.StringVar()
+        self._bend_drag = None
+        self._room_drag = None
+        self._drag_undo = False
         self.show_labels = tk.BooleanVar(value=False)
         self._hover_id = None
         self._tip = None
@@ -69,9 +98,32 @@ class ProjectEditor:
         self._enable_drop()
 
     def _build_panel(self) -> None:
-        panel = ttk.Frame(self.app.root, padding=6, width=280)
-        panel.pack(side=tk.LEFT, fill=tk.Y, before=self.app.canvas)
-        panel.pack_propagate(False)
+        shell = ttk.Frame(self.app.root, width=292)
+        shell.pack(side=tk.LEFT, fill=tk.Y, before=self.app.canvas)
+        shell.pack_propagate(False)
+        scroll = ttk.Scrollbar(shell, orient=tk.VERTICAL)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        holder = tk.Canvas(shell, width=274, highlightthickness=0, yscrollcommand=scroll.set)
+        holder.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scroll.config(command=holder.yview)
+        panel = ttk.Frame(holder, padding=6)
+        window = holder.create_window((0, 0), window=panel, anchor=tk.NW)
+
+        def _sync_scroll(_event=None) -> None:
+            holder.configure(scrollregion=holder.bbox("all"))
+            holder.itemconfigure(window, width=holder.winfo_width())
+
+        panel.bind("<Configure>", _sync_scroll)
+        holder.bind("<Configure>", _sync_scroll)
+
+        def _wheel(event) -> None:
+            holder.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+        holder.bind("<MouseWheel>", _wheel)
+        panel.bind("<MouseWheel>", _wheel)
+        holder.bind("<Button-4>", lambda _e: holder.yview_scroll(-1, "units"))
+        holder.bind("<Button-5>", lambda _e: holder.yview_scroll(1, "units"))
+        self._panel_canvas = holder
         tools = ttk.Frame(panel)
         tools.pack(fill=tk.X)
         for value, label in (
@@ -79,11 +131,27 @@ class ProjectEditor:
             ("place", "Place room"),
             ("assign", "Assign photo"),
             ("convert", "Convert cell"),
+            ("path", "Draw path"),
+            ("measure", "Measure"),
         ):
             ttk.Radiobutton(tools, text=label, variable=self.tool, value=value).pack(anchor=tk.W)
         ttk.Checkbutton(panel, text="Copy photos into project", variable=self.copy_photos).pack(anchor=tk.W, pady=(6, 0))
         ttk.Checkbutton(panel, text="Snap new rooms to cell centre", variable=self.snap_cells).pack(anchor=tk.W)
         ttk.Checkbutton(panel, text="Photo filename labels", variable=self.show_labels, command=self.app.redraw).pack(anchor=tk.W)
+        ttk.Checkbutton(panel, text="Two-way path", variable=self.path_two_way).pack(anchor=tk.W)
+        ttk.Checkbutton(panel, text="Chain paths", variable=self.chain_paths).pack(anchor=tk.W)
+        path_row = ttk.Frame(panel)
+        path_row.pack(fill=tk.X)
+        ttk.Label(path_row, text="Path type").pack(side=tk.LEFT)
+        ttk.Combobox(path_row, textvariable=self.path_type, values=PATH_TYPES, width=10).pack(side=tk.LEFT, padx=4)
+        self.path_list = tk.Listbox(panel, exportselection=False, height=3)
+        self.path_list.pack(fill=tk.X, pady=4)
+        self.path_list.bind("<<ListboxSelect>>", self.on_path_select)
+        self.path_status = ttk.Label(panel, text="", wraplength=250)
+        self.path_status.pack(anchor=tk.W)
+
+        inspector = ttk.LabelFrame(panel, text="Inspector", padding=4)
+        inspector.pack(fill=tk.X, pady=(4, 0))
 
         notebook = ttk.Notebook(panel)
         self.notebook = notebook
@@ -101,8 +169,6 @@ class ProjectEditor:
         self.unassigned_list.pack(fill=tk.BOTH, expand=True)
         self.unassigned_list.bind("<<ListboxSelect>>", self.on_unassigned_select)
 
-        inspector = ttk.LabelFrame(panel, text="Inspector", padding=4)
-        inspector.pack(fill=tk.X)
         self.name_var = tk.StringVar()
         self.area_var = tk.StringVar()
         self.fast_var = tk.StringVar(value="unlock_on_visit")
@@ -116,7 +182,12 @@ class ProjectEditor:
         ttk.Combobox(inspector, textvariable=self.fast_var, values=FAST_TRAVEL_MODES, state="readonly").pack(fill=tk.X)
         ttk.Label(inspector, text="View heading (degrees)").pack(anchor=tk.W)
         ttk.Entry(inspector, textvariable=self.heading_var).pack(fill=tk.X)
+        ttk.Label(inspector, text="Exit label").pack(anchor=tk.W)
+        ttk.Entry(inspector, textvariable=self.exit_label_var).pack(fill=tk.X)
+        ttk.Label(inspector, text="Return label").pack(anchor=tk.W)
+        ttk.Entry(inspector, textvariable=self.return_label_var).pack(fill=tk.X)
         ttk.Button(inspector, text="Apply", command=self.apply_inspector).pack(fill=tk.X, pady=3)
+        ttk.Button(inspector, text="Reverse path", command=self.reverse_selected_path).pack(fill=tk.X, pady=2)
         ttk.Button(inspector, text="Set as starting room", command=self.make_start_room).pack(fill=tk.X, pady=2)
         ttk.Button(inspector, text="Remove from project", command=self.remove_selected).pack(fill=tk.X)
         self.start_label = ttk.Label(inspector, text="Starting room: none")
@@ -130,6 +201,15 @@ class ProjectEditor:
         self.save_label = ttk.Label(panel, text="No project")
         self.save_label.pack(anchor=tk.W, pady=(6, 0))
 
+        def _bind_wheel(widget) -> None:
+            widget.bind("<MouseWheel>", _wheel, add="+")
+            widget.bind("<Button-4>", lambda _e: holder.yview_scroll(-1, "units"), add="+")
+            widget.bind("<Button-5>", lambda _e: holder.yview_scroll(1, "units"), add="+")
+            for child in widget.winfo_children():
+                _bind_wheel(child)
+
+        _bind_wheel(panel)
+
     def _bind(self) -> None:
         file_menu = self.app.file_menu
         file_menu.insert_command(0, label="New project…", command=self.new_project)
@@ -141,6 +221,10 @@ class ProjectEditor:
         self.app.root.bind("<Control-z>", self.undo)
         self.app.root.bind("<Control-y>", self.redo)
         self.app.root.bind("<Control-s>", lambda _e: self.save_now())
+        self.app.root.bind("<Escape>", lambda _e: self.cancel_draft())
+        self.app.root.bind("<Delete>", self.on_delete)
+        self.app.root.bind("<BackSpace>", self.on_delete)
+        self.app.canvas.bind("<Double-Button-1>", self.on_double_click)
 
     def _enable_drop(self) -> None:
         try:
@@ -189,6 +273,10 @@ class ProjectEditor:
         self._redo.clear()
         self.selected_room = None
         self.selected_media = None
+        self.selected_path = None
+        self.path_from = None
+        self.path_bends = []
+        self.measure_points = []
         self.refresh()
         self.save_label.config(text="Opened")
 
@@ -226,6 +314,8 @@ class ProjectEditor:
 
     def save_now(self) -> None:
         self._autosave_job = None
+        if not self.app.root.winfo_exists():
+            return
         if not self.project or not self.project_path:
             return
         save_project(self.project_path, self.project)
@@ -338,9 +428,17 @@ class ProjectEditor:
             if self.tool.get() == "assign":
                 self.selected_media = media["id"]
             return True
-        if self.tool.get() == "pan":
-            return False
         easting, northing = self.app.screen_to_world(x, y)
+        if self.tool.get() == "pan":
+            room = self.room_near(easting, northing)
+            if room is not None:
+                self.select_room(room)
+                return True
+            path = self.path_at(x, y)
+            if path is not None:
+                self.select_path(path["id"])
+                return True
+            return False
         if self.tool.get() == "place":
             self.place_at(easting, northing)
             return True
@@ -349,6 +447,18 @@ class ProjectEditor:
             return True
         if self.tool.get() == "convert":
             self.convert_at(easting, northing)
+            return True
+        if self.tool.get() == "path":
+            self.path_click(easting, northing)
+            return True
+        if self.tool.get() == "measure":
+            self.measure_points.append([easting, northing])
+            self.refresh_measure()
+            self.app.redraw()
+            return True
+        path = self.path_at(x, y)
+        if path is not None:
+            self.select_path(path["id"])
             return True
         return False
 
@@ -461,6 +571,7 @@ class ProjectEditor:
         room = self.project["rooms"][selection[0]]
         self.selected_room = room["id"]
         self.selected_media = None
+        self.selected_path = None
         self.fill_inspector(room)
         self.refresh_views(room)
         if room.get("position"):
@@ -498,6 +609,9 @@ class ProjectEditor:
             self.heading_var.set("" if heading is None else str(heading))
 
     def apply_inspector(self) -> None:
+        if self.project and self.selected_path and not self.selected_room:
+            self.apply_path_inspector()
+            return
         if not self.project or not self.selected_room:
             return
         room = find_room(self.project, self.selected_room)
@@ -514,6 +628,12 @@ class ProjectEditor:
                 and self.fast_var.get() == "fast_travel_only"
             ):
                 messagebox.showinfo("Starting room", "The starting room cannot be fast-travel only.")
+                self._undo.pop()
+                return
+            if self.fast_var.get() == "fast_travel_only" and any(
+                path.get("from") == room["id"] or path.get("to") == room["id"] for path in self.project.get("paths", [])
+            ):
+                messagebox.showinfo("Paths", "Remove this room's walking paths before making it fast-travel only.")
                 self._undo.pop()
                 return
             room["fast_travel"] = self.fast_var.get()
@@ -553,10 +673,28 @@ class ProjectEditor:
     def remove_selected(self) -> None:
         if not self.project:
             return
+        if self.selected_path and self.selected_bend is not None:
+            path = find_path(self.project, self.selected_path)
+            if path and 0 <= self.selected_bend < len(path.get("bends") or []):
+                self.push_undo()
+                path["bends"].pop(self.selected_bend)
+                self.selected_bend = None
+                refresh_path_metrics(self.project, path)
+                self.refresh()
+                self.schedule_save()
+                return
+        if self.selected_path:
+            self.push_undo()
+            remove_path(self.project, self.selected_path)
+            self.selected_path = None
+            self.refresh()
+            self.schedule_save()
+            return
         if self.selected_room:
             self.push_undo()
             remove_room(self.project, self.selected_room)
             self.selected_room = None
+            self.selected_path = None
             self.refresh()
             self.schedule_save()
             return
@@ -596,10 +734,20 @@ class ProjectEditor:
         for media in unassigned_media(self.project):
             flag = "" if media.get("gps") or media.get("capturePosition") else "  (no GPS)"
             self.unassigned_list.insert(tk.END, f"{media['id']}  {media.get('label')}{flag}")
+        self.path_list.delete(0, tk.END)
+        for path in self.project.get("paths", []):
+            way = "two-way" if path.get("bidirectional") else "one-way"
+            self.path_list.insert(tk.END, f"{path['id']}  {path['from']}→{path['to']}  {path.get('type')}  {way}")
+            if path["id"] == self.selected_path:
+                self.path_list.selection_set(tk.END)
+        if self.selected_path and find_path(self.project, self.selected_path) is None:
+            self.selected_path = None
         room = find_room(self.project, self.selected_room) if self.selected_room else None
         if room:
             self.fill_inspector(room)
             self.refresh_views(room)
+        elif self.selected_path:
+            self.fill_path_inspector()
         self.app.redraw()
 
     def refresh_views(self, room: dict) -> None:
@@ -712,3 +860,326 @@ class ProjectEditor:
                     fill="#ffffff",
                     anchor=tk.NW,
                 )
+        self.draw_paths()
+        self.draw_measure()
+
+    def select_room(self, room: dict) -> None:
+        self.selected_room = room["id"]
+        self.selected_media = None
+        self.selected_path = None
+        self.selected_bend = None
+        self.fill_inspector(room)
+        self.refresh_views(room)
+        self.app.redraw()
+
+    def select_path(self, path_id: str) -> None:
+        self.selected_path = path_id
+        self.selected_room = None
+        self.selected_media = None
+        self.selected_bend = None
+        self.fill_path_inspector()
+        self.app.redraw()
+
+    def on_path_select(self, _event=None) -> None:
+        selection = self.path_list.curselection()
+        if not selection or not self.project:
+            return
+        self.select_path(self.project["paths"][selection[0]]["id"])
+
+    def fill_path_inspector(self) -> None:
+        path = find_path(self.project, self.selected_path) if self.project and self.selected_path else None
+        if path is None:
+            return
+        self.path_type.set(path.get("type") or "trail")
+        self.path_two_way.set(bool(path.get("bidirectional")))
+        self.exit_label_var.set(path.get("exitLabel") or "")
+        self.return_label_var.set(path.get("returnLabel") or "")
+        length = path.get("lengthM")
+        depart = path.get("departureBearingDeg")
+        arrive = path.get("arrivalBearingDeg")
+        if length is None:
+            self.path_status.config(text=path["id"])
+            return
+        self.path_status.config(
+            text=(
+                f"{path['id']}  {format_distance(length)}  "
+                f"leave {depart:.1f}°  arrive {arrive:.1f}°"
+            )
+        )
+
+    def apply_path_inspector(self) -> None:
+        path = find_path(self.project, self.selected_path)
+        if path is None:
+            return
+        self.push_undo()
+        path["type"] = self.path_type.get().strip() or "trail"
+        path["bidirectional"] = bool(self.path_two_way.get())
+        path["exitLabel"] = self.exit_label_var.get().strip() or None
+        path["returnLabel"] = self.return_label_var.get().strip() or None
+        refresh_path_metrics(self.project, path)
+        self.refresh()
+        self.schedule_save()
+
+    def reverse_selected_path(self) -> None:
+        if not self.project or not self.selected_path:
+            return
+        self.push_undo()
+        reverse_path(self.project, self.selected_path)
+        self.refresh()
+        self.schedule_save()
+
+    def path_click(self, easting: float, northing: float) -> None:
+        room = self.room_near(easting, northing)
+        if self.path_from is None:
+            if room is None:
+                self.path_status.config(text="Click a starting room, then bends, then the destination room.")
+                return
+            reason = path_block_reason(self.project, room["id"])
+            if reason:
+                messagebox.showinfo("Draw path", reason)
+                return
+            self.path_from = room["id"]
+            self.path_bends = []
+            self.path_status.config(text=f"From {room['name']}. Click bends, then the destination room.")
+            self.app.redraw()
+            return
+        if room is not None and room["id"] != self.path_from:
+            reason = path_block_reason(self.project, room["id"])
+            if reason:
+                messagebox.showinfo("Draw path", reason)
+                return
+            self.push_undo()
+            try:
+                path = add_path(
+                    self.project,
+                    self.path_from,
+                    room["id"],
+                    bends=self.path_bends,
+                    path_type=self.path_type.get().strip() or "trail",
+                    bidirectional=bool(self.path_two_way.get()),
+                )
+            except ValueError as error:
+                self._undo.pop()
+                messagebox.showinfo("Draw path", str(error))
+                return
+            self.selected_path = path["id"]
+            if self.chain_paths.get():
+                self.path_from = room["id"]
+                self.path_bends = []
+                self.path_status.config(text=f"From {room['name']}. Click the next destination.")
+            else:
+                self.path_from = None
+                self.path_bends = []
+            self.refresh()
+            self.schedule_save()
+            return
+        self.path_bends.append([easting, northing])
+        self.path_status.config(text=f"{len(self.path_bends)} bend(s). Click the destination room.")
+        self.app.redraw()
+
+    def cancel_draft(self) -> None:
+        self.path_from = None
+        self.path_bends = []
+        self.measure_points = []
+        self.path_status.config(text="")
+        self.app.redraw()
+
+    def refresh_measure(self) -> None:
+        points = self.measure_points
+        if len(points) < 2:
+            self.path_status.config(text="Click points to measure. Esc clears.")
+            return
+        total = path_length_m(points)
+        last = segment_length(points[-2], points[-1])
+        bearing = true_bearing_deg(points[-2], points[-1])
+        self.path_status.config(
+            text=f"Segment {format_distance(last)}  total {format_distance(total)}  bearing {bearing:.1f}°"
+        )
+
+    def path_at(self, x: float, y: float):
+        if not self.project:
+            return None
+        best = None
+        best_d = 8.0
+        for path in self.project.get("paths", []):
+            points = path_points(self.project, path)
+            screen = [self.app.world_to_screen(point[0], point[1]) for point in points]
+            for index in range(len(screen) - 1):
+                dist = distance_to_segment(x, y, screen[index], screen[index + 1])
+                if dist <= best_d:
+                    best = path
+                    best_d = dist
+        return best
+
+    def bend_at(self, x: float, y: float):
+        if not self.project or not self.selected_path:
+            return None
+        path = find_path(self.project, self.selected_path)
+        if path is None:
+            return None
+        for index, bend in enumerate(path.get("bends") or []):
+            bx, by = self.app.world_to_screen(bend[0], bend[1])
+            if (bx - x) ** 2 + (by - y) ** 2 <= 10 ** 2:
+                return index
+        return None
+
+    def begin_bend_drag(self, x: float, y: float) -> bool:
+        if not self.project or self.tool.get() not in ("pan", "path"):
+            return False
+        bend = self.bend_at(x, y)
+        if bend is not None:
+            self.selected_bend = bend
+            self._bend_drag = bend
+            self._drag_undo = False
+            return True
+        if self.tool.get() == "pan":
+            easting, northing = self.app.screen_to_world(x, y)
+            room = self.room_near(easting, northing)
+            if room is not None and room.get("position"):
+                self.select_room(room)
+                self._room_drag = room["id"]
+                self._drag_undo = False
+                return True
+        return False
+
+    def drag_bend(self, x: float, y: float) -> bool:
+        if self._bend_drag is not None and self.selected_path:
+            path = find_path(self.project, self.selected_path)
+            if path is None:
+                return False
+            if not self._drag_undo:
+                self.push_undo()
+                self._drag_undo = True
+            easting, northing = self.app.screen_to_world(x, y)
+            path["bends"][self._bend_drag] = [easting, northing]
+            refresh_path_metrics(self.project, path)
+            self.app.schedule_redraw()
+            return True
+        if self._room_drag:
+            room = find_room(self.project, self._room_drag)
+            if room is None:
+                return False
+            if not self._drag_undo:
+                self.push_undo()
+                self._drag_undo = True
+            easting, northing = self.app.screen_to_world(x, y)
+            room["position"] = [easting, northing]
+            refresh_all_paths(self.project)
+            self.app.schedule_redraw()
+            return True
+        return False
+
+    def end_bend_drag(self) -> bool:
+        if self._bend_drag is None and not self._room_drag:
+            return False
+        moved = bool(getattr(self, "_drag_undo", False))
+        self._bend_drag = None
+        self._room_drag = None
+        self._drag_undo = False
+        if moved:
+            self.refresh()
+            self.schedule_save()
+        return True
+
+    def on_double_click(self, event) -> None:
+        if not self.project:
+            return
+        path = self.path_at(event.x, event.y)
+        if path is None:
+            return
+        easting, northing = self.app.screen_to_world(event.x, event.y)
+        points = path_points(self.project, path)
+        screen = [self.app.world_to_screen(point[0], point[1]) for point in points]
+        insert_at = 0
+        best = None
+        for index in range(len(screen) - 1):
+            dist = distance_to_segment(event.x, event.y, screen[index], screen[index + 1])
+            if best is None or dist < best:
+                best = dist
+                insert_at = index
+        self.push_undo()
+        path.setdefault("bends", []).insert(insert_at, [easting, northing])
+        refresh_path_metrics(self.project, path)
+        self.select_path(path["id"])
+        self.selected_bend = insert_at
+        self.refresh()
+        self.schedule_save()
+
+    def on_delete(self, _event=None):
+        if self.selected_path or self.selected_room or self.selected_media:
+            self.remove_selected()
+            return "break"
+        self.app.delete_selected_focus()
+        return "break"
+
+    def draw_paths(self) -> None:
+        canvas = self.app.canvas
+        styles = {
+            "trail": ("#d7b07a", (), 3),
+            "street": ("#d5dde6", (), 4),
+            "bridge": ("#f3e6b8", (), 5),
+            "stairs": ("#e0b0ff", (7, 4), 3),
+            "ferry": ("#7ad7ff", (2, 6), 3),
+            "custom": ("#ffffff", (8, 3), 3),
+        }
+        for path in self.project.get("paths", []):
+            points = path_points(self.project, path)
+            if len(points) < 2:
+                continue
+            screen = [self.app.world_to_screen(point[0], point[1]) for point in points]
+            colour, dash, width = styles.get(path.get("type"), styles["custom"])
+            selected = path["id"] == self.selected_path
+            flat = [coord for point in screen for coord in point]
+            if selected:
+                canvas.create_line(*flat, fill="#ffe08a", width=width + 4, dash=dash)
+            canvas.create_line(*flat, fill=colour, width=width, dash=dash)
+            if not path.get("bidirectional"):
+                self._draw_arrow(screen[-2], screen[-1], "#fff4c8" if selected else colour)
+            label = path.get("exitLabel")
+            if label:
+                canvas.create_text(screen[0][0] + 8, screen[0][1] + 12, text=label, fill="#ffffff", anchor=tk.NW)
+            if selected:
+                for index, bend in enumerate(path.get("bends") or []):
+                    bx, by = self.app.world_to_screen(bend[0], bend[1])
+                    outline = "#ffffff" if index == self.selected_bend else "#ffe08a"
+                    canvas.create_rectangle(bx - 5, by - 5, bx + 5, by + 5, fill="#1c242c", outline=outline, width=2)
+        if self.path_from:
+            room = find_room(self.project, self.path_from)
+            if room and room.get("position"):
+                draft = [room["position"], *self.path_bends]
+                screen = [self.app.world_to_screen(point[0], point[1]) for point in draft]
+                if len(screen) >= 2:
+                    canvas.create_line(*[coord for point in screen for coord in point], fill="#ffe08a", dash=(4, 3), width=2)
+                for point in screen:
+                    canvas.create_oval(point[0] - 4, point[1] - 4, point[0] + 4, point[1] + 4, outline="#ffe08a")
+
+    def _draw_arrow(self, start, end, colour: str) -> None:
+        import math
+
+        dx = end[0] - start[0]
+        dy = end[1] - start[1]
+        length = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / length, dy / length
+        px, py = -uy, ux
+        tip = (end[0] - ux * 20, end[1] - uy * 20)
+        left = (tip[0] - ux * 16 + px * 8, tip[1] - uy * 16 + py * 8)
+        right = (tip[0] - ux * 16 - px * 8, tip[1] - uy * 16 - py * 8)
+        self.app.canvas.create_polygon(
+            tip[0], tip[1], left[0], left[1], right[0], right[1], fill=colour, outline="#1c242c"
+        )
+
+    def draw_measure(self) -> None:
+        if len(self.measure_points) < 1:
+            return
+        canvas = self.app.canvas
+        screen = [self.app.world_to_screen(point[0], point[1]) for point in self.measure_points]
+        for point in screen:
+            canvas.create_oval(point[0] - 3, point[1] - 3, point[0] + 3, point[1] + 3, fill="#ffffff")
+        if len(screen) < 2:
+            return
+        canvas.create_line(*[coord for point in screen for coord in point], fill="#ffffff", width=2)
+        for index in range(len(self.measure_points) - 1):
+            a = self.measure_points[index]
+            b = self.measure_points[index + 1]
+            mid = ((screen[index][0] + screen[index + 1][0]) / 2, (screen[index][1] + screen[index + 1][1]) / 2)
+            canvas.create_text(mid[0], mid[1] - 8, text=format_distance(segment_length(a, b)), fill="#ffffff")

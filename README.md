@@ -79,6 +79,16 @@ Photo markers are large circles with a halo. Blue means unassigned, orange means
 
 Select a map room and click **Set as starting room**. Only one room is the start, and it cannot be fast-travel only. Moving the start to another room asks for confirmation. The start room is marked START on the map. The game treats that room as unlocked for fast travel from the beginning.
 
+## Paths
+
+The left panel scrolls when the window is short. Choose **Draw path**. Click the starting room, click the map to add bends, then click the destination room. The path may cross filler cells. Tick **Two-way path** for a path that can be walked in both directions, or clear it for a one-way path. Set the type to trail, street, bridge, stairs, ferry or a custom name. **Chain paths** starts the next path from the room you just reached.
+
+Click a path line, or pick it in the path list, to select it. The inspector edits the type, direction and exit labels. **Apply** saves those changes. **Reverse path** swaps the ends. Drag a bend to move it. Double-click a path to add a bend. Select a bend and press Delete to remove that bend. Delete removes the selected path. One-way paths show an arrow. Each type has its own line style, and the selected path is highlighted.
+
+A fast-travel-only room cannot have a walking path. Removing a room also removes its paths. Ctrl+Z restores the room and its paths.
+
+**Measure** clicks successive points and shows each segment, the total in metres and feet, and the bearing of the last segment. Esc clears the measurement.
+
 The project saves itself shortly after each edit. **File → Save project** saves immediately. Backups are kept in `backups`. **File → Import HTML export** reads the old `game-world-grid.json` file and creates one room per occupied cell.
 
 Ctrl+Z and Ctrl+Y undo and redo project edits. Removing a room or photo only removes it from the project.
@@ -99,6 +109,7 @@ app/mapper.py
 app/geo.py
 app/grid.py
 app/project.py
+app/paths.py
 app/export.py
 love-loader/
 tests/
@@ -112,7 +123,7 @@ Original orthophotos, generated tiles, location photos and working projects stay
 python -m unittest discover -s tests -v
 ```
 
-The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, and assigning photos into room views. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
+The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, assigning photos into room views, path bearings and length, one-way and two-way paths, and path undo. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
 
 ```
 xvfb-run -a python -m unittest discover -s tests -v

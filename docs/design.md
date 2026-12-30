@@ -193,6 +193,8 @@ Cell hex | Scale 100 m / 328 ft | Place room | Saved
 
 Paths are explicit. Sharing a cell edge never creates a connection, because a fence or the river may block it, and a ferry connects rooms that are far apart. Exit directions default to the bearing from the room toward the first path segment; either end can have a custom entrance or exit label such as "Cross the bridge". Two rooms may have more than one path between them if the types differ.
 
+The project stores each path's length in metres, its departure bearing at the origin and its arrival bearing at the destination. Those bearings follow the first and last segments, including bends, and are degrees clockwise from true north. A two-way path also stores the return departure and arrival bearings. The mapper does not record visible exits per view. A fast-travel-only room cannot have a walking path. Deleting a room removes its paths, and undo restores both.
+
 ## Hexagonal grid
 
 Use pointy-top hexagons for the whole map. They suit parks, trails and shorelines, and downtown rooms will be much sparser and mostly fast-travel destinations. Most accessible rooms throughout the world will allow fast travel. A square grid remains an optional project setting.
@@ -361,7 +363,12 @@ The project stores one starting room in `startRoom`. It must be a map room with 
       ],
       "exitLabel": null,
       "returnLabel": null,
-      "locked": false
+      "locked": false,
+      "lengthM": 128.4,
+      "departureBearingDeg": 65.7,
+      "arrivalBearingDeg": 44.3,
+      "returnDepartureBearingDeg": 224.3,
+      "returnArrivalBearingDeg": 245.7
     }
   ],
   "filler": [
@@ -508,7 +515,7 @@ nanaimo-grid-mapper/
     build_tiles.py
   app/
     mapper.py             tkinter app
-    geo.py, grid.py, project.py, export.py
+    geo.py, grid.py, project.py, paths.py, export.py
   love-loader/            minimal LÖVE map reader and a small sample world
   tests/
 ```
@@ -555,7 +562,7 @@ Imported media can stay where they are or be copied into `media/originals`; impo
 | --- | --- | --- |
 | M1: Tiler and viewer | Preprocessing script, coordinate conversion, pan and zoom, area shortcuts, both grid types | Bowen Park and Saysutshun display as one map without visible gaps or seams; cursor coordinates agree with known locations; the viewer runs on Windows and Linux. |
 | M2: Rooms and photos | Project save and autosave, dialog and drag-and-drop import of JPEG/HEIC, place rooms, convert filler cells, assign directional still views, fast-travel modes, areas, undo, import from HTML export | A set of photos, including some without GPS, can be dropped in, arranged into directional room views, closed and reopened unchanged. |
-| M3: Paths | Draw and edit paths, including through filler cells; one-way and two-way, path types, bends, exit labels, measure tool | A ferry path between the waterfront and Saysutshun and a one-way trail save and reload correctly. |
+| M3: Paths | Draw and edit paths, including through filler cells; one-way and two-way, path types, bends, exit labels, measure tool | A ferry path between the waterfront and Saysutshun and a one-way trail save and reload correctly. Implemented: each path stores length and true-north departure and arrival bearings from the first and last segments, including bends. |
 | M4: Export and validation | Game JSON, renamed media copies, reference and posterized images, validation panel, example LÖVE loader | The LÖVE reader loads the exported rooms, directional views, exits, fast-travel modes and posterized map; clicking a validation warning selects the affected room, photo or path. |
 | M5: Optional additions | Contours and elevation | Added only if the earlier milestones are in use. |
 
