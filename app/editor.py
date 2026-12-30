@@ -38,7 +38,9 @@ from app.project import (
     start_room_error,
     unassigned_media,
 )
+from app.export import export_world, posterize_image, render_reference
 from app.geo import format_distance, format_metres_feet, utm_to_latlon
+from app.validate import export_blocked, validate_project
 from app.grid import hex_centre, hex_id, point_to_hex, square_id
 from app.paths import (
     PATH_TYPES,
@@ -230,6 +232,11 @@ class ProjectEditor:
         self.views_list.bind("<<ListboxSelect>>", self.on_view_select)
         self.save_label = ttk.Label(panel, text="No project")
         self.save_label.pack(anchor=tk.W, pady=(6, 0))
+        ttk.Button(panel, text="Validate", command=self.run_validation).pack(fill=tk.X, pady=(6, 0))
+        self.validation_list = tk.Listbox(panel, exportselection=False, height=6)
+        self.validation_list.pack(fill=tk.X, pady=2)
+        self.validation_list.bind("<<ListboxSelect>>", self.on_validation_select)
+        self._validation_issues = []
 
         def _bind_wheel(widget) -> None:
             widget.bind("<MouseWheel>", _wheel, add="+")
@@ -247,7 +254,9 @@ class ProjectEditor:
         file_menu.insert_command(2, label="Save project", command=self.save_now)
         file_menu.insert_command(3, label="Import photos…", command=self.import_dialog)
         file_menu.insert_command(4, label="Import HTML export…", command=self.import_html)
-        file_menu.insert_separator(5)
+        file_menu.insert_command(5, label="Validate project", command=self.run_validation)
+        file_menu.insert_command(6, label="Export game world…", command=self.export_dialog)
+        file_menu.insert_separator(7)
         self.app.root.bind("<Control-z>", self.undo)
         self.app.root.bind("<Control-y>", self.redo)
         self.app.root.bind("<Control-s>", lambda _e: self.save_now())
@@ -810,6 +819,8 @@ class ProjectEditor:
         self.rebuild_path_index()
         if self.info_cell is not None:
             self.fill_cell_info(self.info_cell)
+        if self._validation_issues:
+            self.run_validation()
         self.app.redraw()
 
     def refresh_views(self, room: dict) -> None:
@@ -1518,3 +1529,82 @@ class ProjectEditor:
         screen = [self.app.world_to_screen(point[0], point[1]) for point in corners]
         flat = [coord for point in screen for coord in point]
         self.app.canvas.create_polygon(*flat, outline="#9ad0ff", fill="", width=2)
+
+    def run_validation(self) -> None:
+        if not self.project:
+            return
+        extent = self.app.pyramid.extent if getattr(self.app, "pyramid", None) else None
+        self._validation_issues = validate_project(self.project, self.project_path, extent)
+        self.validation_list.delete(0, tk.END)
+        for issue in self._validation_issues:
+            self.validation_list.insert(tk.END, f"{issue['severity']}: {issue['message']}")
+        if not self._validation_issues:
+            self.validation_list.insert(tk.END, "No problems found.")
+
+    def on_validation_select(self, _event=None) -> None:
+        selection = self.validation_list.curselection()
+        if not selection or selection[0] >= len(self._validation_issues):
+            return
+        issue = self._validation_issues[selection[0]]
+        if issue.get("path"):
+            self.select_path(issue["path"])
+        elif issue.get("room"):
+            room = find_room(self.project, issue["room"])
+            if room:
+                self.select_room(room)
+        elif issue.get("media"):
+            self.select_media(issue["media"], centre=True)
+
+    def export_dialog(self) -> None:
+        if not self.project or not self.project_path:
+            messagebox.showinfo("Export", "Open a project first.")
+            return
+        self.run_validation()
+        if export_blocked(self._validation_issues):
+            messagebox.showinfo("Export", "Fix the validation errors before exporting.")
+            return
+        dialog = tk.Toplevel(self.app.root)
+        dialog.title("Export game world")
+        dialog.geometry("420x560")
+        colours = tk.IntVar(value=16)
+        blur = tk.DoubleVar(value=0.0)
+        ttk.Label(dialog, text="Posterize colours").pack(anchor=tk.W, padx=8, pady=(8, 0))
+        ttk.Scale(dialog, from_=2, to=64, variable=colours, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=8)
+        ttk.Label(dialog, text="Blur").pack(anchor=tk.W, padx=8)
+        ttk.Scale(dialog, from_=0, to=4, variable=blur, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=8)
+        preview = ttk.Label(dialog, text="Preview")
+        preview.pack(padx=8, pady=8)
+        preview_photo = {"image": None}
+
+        def refresh_preview() -> None:
+            tiles = self.app.pyramid.folder if getattr(self.app, "pyramid", None) else None
+            if not tiles:
+                preview.config(text="Open a tile folder to preview the map.")
+                return
+            image, _extent = render_reference(tiles, long_side=360)
+            poster = posterize_image(image, colours=int(float(colours.get())), blur=float(blur.get()))
+            photo = ImageTk.PhotoImage(poster)
+            preview_photo["image"] = photo
+            preview.config(image=photo, text="")
+
+        def do_export() -> None:
+            exports = os.path.join(os.path.dirname(self.project_path), "exports")
+            tiles = self.app.pyramid.folder if getattr(self.app, "pyramid", None) else None
+            try:
+                folder = export_world(
+                    self.project,
+                    self.project_path,
+                    tiles,
+                    exports,
+                    colours=int(float(colours.get())),
+                    blur=float(blur.get()),
+                )
+            except Exception as error:
+                messagebox.showinfo("Export", str(error))
+                return
+            dialog.destroy()
+            messagebox.showinfo("Export", f"Wrote {folder}")
+
+        ttk.Button(dialog, text="Preview", command=refresh_preview).pack(fill=tk.X, padx=8, pady=2)
+        ttk.Button(dialog, text="Export", command=do_export).pack(fill=tk.X, padx=8, pady=(2, 8))
+        refresh_preview()
