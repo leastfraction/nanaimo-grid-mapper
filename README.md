@@ -79,9 +79,23 @@ Photo markers are large circles with a halo. Blue means unassigned, orange means
 
 Select a map room and click **Set as starting room**. Only one room is the start, and it cannot be fast-travel only. Moving the start to another room asks for confirmation. The start room is marked START on the map. The game treats that room as unlocked for fast travel from the beginning.
 
+## Paths
+
+The left panel scrolls when the window is short. Choose **Draw path**. Click a starting room, or click empty map to start at a free point. Click the map to add bends. Click a destination room to finish there, click the origin to close a loop, or press Enter or double-click to leave an open end. The path may cross filler cells. Tick **Two-way path** for a path that can be walked in both directions, or clear it for a one-way path. Set the type to trail, street, bridge, stairs, ferry or a custom name. **Chain paths** starts the next path from the destination room.
+
+While a path is being drawn, Ctrl+Z and Backspace remove the last placed node. Esc cancels the unfinished path. After the path is finished, adding, moving or deleting a bend can be undone and redone.
+
+Click a path line, or pick it in the path list, to select it. The inspector edits the type, direction and exit labels. **Apply** saves those changes. **Reverse path** swaps the ends. **Detach start** and **Detach end** turn an attached end into a free point. Drag a loose end onto a room to attach it. Drag a bend to move it. Double-click a path to add a bend. Select a bend and press Delete to remove that bend. Delete removes the selected path. One-way paths show an arrow. Loose ends are diamonds. Each type has its own line style, and the selected path is highlighted.
+
+A fast-travel-only room cannot have a walking path. Removing a room detaches its paths at the room's last position. Ctrl+Z restores the room and the attachments.
+
+**Measure** clicks successive points and shows each segment, the total in metres and feet, and the bearing of the last segment. Esc clears the measurement.
+
+**Info** is a tool mode. Click a cell to see its ID, whether it is empty, filler or a room, the room details, paths through or ending in the cell, the cell centre, the cell size, and photo positions in that cell. Click a room, path or photo in the panel to select it.
+
 The project saves itself shortly after each edit. **File → Save project** saves immediately. Backups are kept in `backups`. **File → Import HTML export** reads the old `game-world-grid.json` file and creates one room per occupied cell.
 
-Ctrl+Z and Ctrl+Y undo and redo project edits. Removing a room or photo only removes it from the project.
+Ctrl+Z and Ctrl+Y undo and redo project edits. Removing a room detaches its paths and moves its photos to Unassigned. Removing a photo only removes it from the project.
 
 Tick **Draw focus area** and drag a rectangle. Click a rectangle, or pick it in the Focus areas list, then press Delete or **Delete selected**. **Clear all** asks for confirmation. Ctrl+Z undoes the last add, delete or clear. The list shows each rectangle's size and area. Rectangles are saved in `focus-areas.json`; the previous file is kept as `focus-areas.json.bak`.
 
@@ -99,6 +113,7 @@ app/mapper.py
 app/geo.py
 app/grid.py
 app/project.py
+app/paths.py
 app/export.py
 love-loader/
 tests/
@@ -112,7 +127,7 @@ Original orthophotos, generated tiles, location photos and working projects stay
 python -m unittest discover -s tests -v
 ```
 
-The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, and assigning photos into room views. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
+The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, assigning photos into room views, path bearings and length, one-way and two-way paths, open and loop paths, attaching and detaching loose ends, path-node undo, and the cell lookup used by Info. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
 
 ```
 xvfb-run -a python -m unittest discover -s tests -v

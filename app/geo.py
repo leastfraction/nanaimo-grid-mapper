@@ -156,6 +156,10 @@ def utm_to_latlon(easting: float, northing: float) -> tuple[float, float]:
     return math.degrees(lat), math.degrees(lon)
 
 
+def format_distance(metres: float) -> str:
+    return format_metres_feet(metres, metre_digits=1)
+
+
 def parse_focus_rect(text: str) -> tuple[float, float, float, float]:
     """Parse 'minE,minN,maxE,maxN' in metres or 'lat1,lng1,lat2,lng2' in degrees.
 

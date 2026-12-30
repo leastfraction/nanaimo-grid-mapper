@@ -45,6 +45,7 @@ def new_project(tiles: str | None = "tiles/tiles.json") -> dict:
         "nextRoomNumber": 1,
         "nextViewNumber": 1,
         "nextMediaNumber": 1,
+        "nextPathNumber": 1,
         "areas": copy.deepcopy(DEFAULT_AREAS),
         "rooms": [],
         "media": [],
@@ -241,12 +242,14 @@ def set_view_heading(view: dict, heading: float | None) -> None:
 
 
 def remove_room(project: dict, room_id: str) -> None:
-    project["rooms"] = [room for room in project["rooms"] if room["id"] != room_id]
+    room = find_room(project, room_id)
+    position = list(room["position"]) if room and room.get("position") else None
+    project["rooms"] = [item for item in project["rooms"] if item["id"] != room_id]
     if project.get("startRoom") == room_id:
         project["startRoom"] = None
-    project["paths"] = [
-        path for path in project.get("paths", []) if path.get("from") != room_id and path.get("to") != room_id
-    ]
+    from app.paths import detach_room_paths
+
+    detach_room_paths(project, room_id, position)
 
 
 def convert_room_to_filler(project: dict, room_id: str) -> None:
@@ -311,6 +314,10 @@ def derived_filler_cells(project: dict) -> set[tuple[int, int]]:
         filler.add(
             point_to_hex(item["position"][0], item["position"][1], cell_size(project), grid["originE"], grid["originN"])
         )
+    from app.paths import cells_crossed_by_path
+
+    for path in project.get("paths", []):
+        filler.update(cells_crossed_by_path(project, path, "hex"))
     return filler - occupied
 
 
@@ -319,6 +326,9 @@ def save_project(path: str, project: dict) -> None:
     os.makedirs(folder, exist_ok=True)
     backup_dir = os.path.join(folder, "backups")
     os.makedirs(backup_dir, exist_ok=True)
+    from app.paths import refresh_all_paths
+
+    refresh_all_paths(project)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(project, handle, indent=2)
@@ -349,6 +359,10 @@ def load_project(path: str) -> dict:
     project.setdefault("inactiveRooms", [])
     project.setdefault("filler", [])
     project.setdefault("paths", [])
+    project.setdefault("nextPathNumber", 1)
+    from app.paths import refresh_all_paths
+
+    refresh_all_paths(project)
     return project
 
 

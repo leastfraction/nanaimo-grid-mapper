@@ -168,7 +168,8 @@ class MapperApp:
         self._loader = threading.Thread(target=self._load_worker, daemon=True)
         self._loader.start()
         self._grid_key = None
-        self.root.after(REDRAW_MS, self._poll_loads)
+        self._closed = False
+        self._poll_job = self.root.after(REDRAW_MS, self._poll_loads)
 
         self._build_ui()
         self.editor = ProjectEditor(self)
@@ -250,8 +251,8 @@ class MapperApp:
         self.root.bind("<minus>", lambda _e: self.zoom_at_centre(1.25))
         self.root.bind("<KP_Add>", lambda _e: self.zoom_at_centre(0.8))
         self.root.bind("<KP_Subtract>", lambda _e: self.zoom_at_centre(1.25))
-        self.root.bind("<Delete>", lambda _e: self.delete_selected_focus())
-        self.root.bind("<BackSpace>", lambda _e: self.delete_selected_focus())
+        self.root.bind("<Delete>", lambda _e: self.delete_key())
+        self.root.bind("<BackSpace>", lambda _e: self.delete_key())
         self.root.bind("<Control-z>", lambda _e: self.undo_focus())
         self.root.bind("<Control-Z>", lambda _e: self.undo_focus())
         self.root.protocol("WM_DELETE_WINDOW", self.close_app)
@@ -269,7 +270,7 @@ class MapperApp:
             self._load_done.put(key)
 
     def _poll_loads(self) -> None:
-        if not self.root.winfo_exists():
+        if self._closed or not self.root.winfo_exists():
             return
         loaded = False
         while True:
@@ -281,8 +282,10 @@ class MapperApp:
             loaded = True
         if loaded:
             self.schedule_redraw()
+        if self._closed:
+            return
         try:
-            self.root.after(REDRAW_MS, self._poll_loads)
+            self._poll_job = self.root.after(REDRAW_MS, self._poll_loads)
         except tk.TclError:
             return
 
@@ -301,15 +304,27 @@ class MapperApp:
         return None
 
     def close_app(self) -> None:
+        self._closed = True
         if getattr(self, "editor", None):
-            self.editor.save_now()
-        self._load_requests.put(None)
-        for job in (self._redraw_job, self._wheel_job, self._status_job):
-            if job is not None:
+            if self.editor._autosave_job is not None:
                 try:
-                    self.root.after_cancel(job)
+                    self.root.after_cancel(self.editor._autosave_job)
                 except tk.TclError:
                     pass
+                self.editor._autosave_job = None
+            self.editor.save_now()
+        self._load_requests.put(None)
+        try:
+            pending = self.root.tk.call("after", "info")
+        except tk.TclError:
+            pending = ()
+        if isinstance(pending, str):
+            pending = (pending,)
+        for job in pending:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
         self.root.destroy()
 
     def choose_tiles(self) -> None:
@@ -411,6 +426,9 @@ class MapperApp:
         if event.num == 1 and self.focus_mode.get():
             self.focus_drag = (event.x, event.y, event.x, event.y)
             return
+        if getattr(self, "editor", None) and self.editor.begin_bend_drag(event.x, event.y):
+            self.drag_start = None
+            return
         self.drag_start = (event.x, event.y, self.center_e, self.center_n)
         self.panning = False
 
@@ -418,6 +436,8 @@ class MapperApp:
         if self.focus_mode.get() and self.focus_drag:
             self.focus_drag = (self.focus_drag[0], self.focus_drag[1], event.x, event.y)
             self.schedule_redraw()
+            return
+        if getattr(self, "editor", None) and self.editor.drag_bend(event.x, event.y):
             return
         if not self.drag_start:
             return
@@ -430,6 +450,8 @@ class MapperApp:
         self.schedule_redraw()
 
     def on_release(self, event) -> None:
+        if getattr(self, "editor", None) and self.editor.end_bend_drag():
+            return
         if self.focus_mode.get() and self.focus_drag:
             x0, y0, x1, y1 = self.focus_drag
             self.focus_drag = None
@@ -480,6 +502,11 @@ class MapperApp:
         self.save_focus_rects()
         self.refresh_focus_list()
         self.redraw()
+
+    def delete_key(self) -> None:
+        if getattr(self, "editor", None) and self.editor.on_delete() == "break":
+            return
+        self.delete_selected_focus()
 
     def delete_selected_focus(self) -> None:
         if self.focus_selected is None:
@@ -563,13 +590,15 @@ class MapperApp:
         save_focus_file(path, self.focus_rects)
 
     def schedule_redraw(self) -> None:
+        if getattr(self, "_closed", False) or not self.root.winfo_exists():
+            return
         if self._redraw_job is not None:
             return
         self._redraw_job = self.root.after(REDRAW_MS, self.redraw)
 
     def redraw(self) -> None:
         self._redraw_job = None
-        if not self.root.winfo_exists():
+        if getattr(self, "_closed", False) or not self.root.winfo_exists():
             return
         self.canvas.delete("all")
         self._photo_refs = []
