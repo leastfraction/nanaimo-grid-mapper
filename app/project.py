@@ -360,6 +360,7 @@ def load_project(path: str) -> dict:
     project.setdefault("filler", [])
     project.setdefault("paths", [])
     project.setdefault("nextPathNumber", 1)
+    project.setdefault("view", {"contours": False, "contourIntervalM": 2.0})
     from app.paths import refresh_all_paths
 
     refresh_all_paths(project)

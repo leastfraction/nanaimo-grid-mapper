@@ -19,7 +19,7 @@ end
 function map.load(folder)
   folder = folder:gsub("\\", "/")
   local world = json.decode(read_file(folder .. "/game-world.json"))
-  if world.schemaVersion ~= 1 then
+  if world.schemaVersion ~= 1 and world.schemaVersion ~= 2 then
     error("Unsupported schemaVersion " .. tostring(world.schemaVersion))
   end
   local rooms, views, paths = {}, {}, {}

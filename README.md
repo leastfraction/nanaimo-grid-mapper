@@ -51,6 +51,16 @@ python tiler/build_tiles.py "D:\NANAIMO ORTHOPHOTO DATA" --out "D:\NANAIMO MAPPE
 
 The tiler skips tiles that already exist, so an interrupted build can be run again.
 
+## Build the contour cache
+
+Contour shapefiles stay in the orthophoto folders. Build a cache once; the viewer reads the cache, not the shapefiles.
+
+```
+python tiler/build_contours.py "D:\NANAIMO ORTHOPHOTO DATA" --out "D:\NANAIMO MAPPER\contours"
+```
+
+The script reads every `<sheet>SHP` folder that is present. It does not modify the source shapefiles.
+
 ## Open the viewer
 
 ```
@@ -64,7 +74,7 @@ Drag to pan. The mouse wheel zooms around the cursor. `+` and `-` zoom around th
 Create a project folder, then open the viewer on the tile pyramid and the project:
 
 ```
-python app/mapper.py "D:\NANAIMO MAPPER\tiles" --project "D:\NANAIMO MAPPER\world\world.project.json"
+python app/mapper.py "D:\NANAIMO MAPPER\tiles" --project "D:\NANAIMO MAPPER\world\world.project.json" --contours "D:\NANAIMO MAPPER\contours"
 ```
 
 Or use **File → New project** and choose `D:\NANAIMO MAPPER\world`.
@@ -98,6 +108,12 @@ The project saves itself shortly after each edit. **File → Save project** save
 Ctrl+Z and Ctrl+Y undo and redo project edits. Removing a room detaches its paths and moves its photos to Unassigned. Removing a photo only removes it from the project.
 
 Tick **Draw focus area** and drag a rectangle. Click a rectangle, or pick it in the Focus areas list, then press Delete or **Delete selected**. **Clear all** asks for confirmation. Ctrl+Z undoes the last add, delete or clear. The list shows each rectangle's size and area. Rectangles are saved in `focus-areas.json`; the previous file is kept as `focus-areas.json.bak`.
+
+## Contours
+
+Contours are off by default. Turn them on with **View → Show contours** or the C key. Choose the interval from **View → Contour interval**. The status bar shows elevation under the cursor when the cache is loaded. The Info tool shows elevation at the cell centre.
+
+A room can take a manual elevation in the inspector. Leave the field blank to use the contour estimate. The export stores `elevationM`, `elevationFt` and `elevationSource`.
 
 ## Export and validation
 
@@ -145,6 +161,8 @@ app/project.py
 app/paths.py
 app/export.py
 app/validate.py
+app/contours.py
+tiler/build_contours.py
 love-loader/
 tests/
 ```
@@ -157,7 +175,7 @@ Original orthophotos, generated tiles, location photos and working projects stay
 python -m unittest discover -s tests -v
 ```
 
-The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, assigning photos into room views, path bearings and length, one-way and two-way paths, open and loop paths, attaching and detaching loose ends, path-node undo, the cell lookup used by Info, the export schema, renamed-copy safety, validation rules, and posterize output. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
+The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, assigning photos into room views, path bearings and length, one-way and two-way paths, open and loop paths, attaching and detaching loose ends, path-node undo, the cell lookup used by Info, the export schema, renamed-copy safety, validation rules, posterize output, contour cache building, elevation interpolation, and manual elevation override. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
 
 ```
 xvfb-run -a python -m unittest discover -s tests -v

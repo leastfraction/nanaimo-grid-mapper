@@ -212,6 +212,9 @@ class ProjectEditor:
         ttk.Combobox(inspector, textvariable=self.fast_var, values=FAST_TRAVEL_MODES, state="readonly").pack(fill=tk.X)
         ttk.Label(inspector, text="View heading (degrees)").pack(anchor=tk.W)
         ttk.Entry(inspector, textvariable=self.heading_var).pack(fill=tk.X)
+        self.elevation_var = tk.StringVar()
+        ttk.Label(inspector, text="Elevation override (m)").pack(anchor=tk.W)
+        ttk.Entry(inspector, textvariable=self.elevation_var).pack(fill=tk.X)
         ttk.Label(inspector, text="Exit label").pack(anchor=tk.W)
         ttk.Entry(inspector, textvariable=self.exit_label_var).pack(fill=tk.X)
         ttk.Label(inspector, text="Return label").pack(anchor=tk.W)
@@ -309,6 +312,7 @@ class ProjectEditor:
     def load_from(self, path: str) -> None:
         self.project = load_project(path)
         self.project_path = path
+        self.app.apply_view_settings(self.project)
         self._undo.clear()
         self._redo.clear()
         self.selected_room = None
@@ -673,6 +677,10 @@ class ProjectEditor:
         if room.get("views"):
             heading = room["views"][0].get("headingDeg")
             self.heading_var.set("" if heading is None else str(heading))
+        if room.get("elevationSource") == "manual" and room.get("elevationM") is not None:
+            self.elevation_var.set(str(room["elevationM"]))
+        else:
+            self.elevation_var.set("")
 
     def apply_inspector(self) -> None:
         if self.project and self.selected_path and not self.selected_room:
@@ -703,6 +711,14 @@ class ProjectEditor:
                 self._undo.pop()
                 return
             room["fast_travel"] = self.fast_var.get()
+        elevation_text = self.elevation_var.get().strip()
+        if elevation_text == "":
+            if room.get("elevationSource") == "manual":
+                room.pop("elevationM", None)
+                room.pop("elevationSource", None)
+        else:
+            room["elevationM"] = float(elevation_text)
+            room["elevationSource"] = "manual"
         text = self.heading_var.get().strip()
         if room["views"]:
             selection = self.views_list.curselection()
@@ -1451,6 +1467,14 @@ class ProjectEditor:
             f"{lat:.6f}, {lon:.6f}",
             f"Cell size: {format_metres_feet(size)}",
         ]
+        if self.app.contour_index is not None:
+            elevation = self.app.contour_index.elevation_at(centre[0], centre[1])
+            if elevation is None:
+                lines.append("Elevation: outside contour coverage")
+            else:
+                from app.contours import metres_to_feet
+
+                lines.append(f"Elevation: {elevation:.1f} m ({metres_to_feet(elevation):.0f} ft)")
         start = self.project.get("startRoom")
         for room in rooms:
             photos = {view["media"] for view in room.get("views", [])}
@@ -1534,7 +1558,9 @@ class ProjectEditor:
         if not self.project:
             return
         extent = self.app.pyramid.extent if getattr(self.app, "pyramid", None) else None
-        self._validation_issues = validate_project(self.project, self.project_path, extent)
+        self._validation_issues = validate_project(
+            self.project, self.project_path, extent, getattr(self.app, "contour_index", None)
+        )
         self.validation_list.delete(0, tk.END)
         for issue in self._validation_issues:
             self.validation_list.insert(tk.END, f"{issue['severity']}: {issue['message']}")
@@ -1598,6 +1624,7 @@ class ProjectEditor:
                     exports,
                     colours=int(float(colours.get())),
                     blur=float(blur.get()),
+                    contours_folder=getattr(self.app, "contour_folder", None),
                 )
             except Exception as error:
                 messagebox.showinfo("Export", str(error))

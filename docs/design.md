@@ -558,10 +558,13 @@ D:\NANAIMO MAPPER\            suggested working folder
 
 Imported media can stay where they are or be copied into `media/originals`; importing never moves them. Store paths inside the project with forward slashes, relative to the project file where the file is on the same drive. Keep machine-specific locations, such as the orthophoto folder, in a local settings file so the project still opens after copying it to Linux. Use lowercase names throughout to avoid case-sensitivity problems on Linux.
 
-## Later layer: contours
+## Contours and elevation
 
-- Contour overlay: a small Python reader can parse the PolylineZ shapefiles and their DBF attributes. Convert them once to a simplified cache. Draw every line at close zoom and only the 5 m index lines, with labels, when zoomed out; draw depressions differently.
-- Room elevation: estimate ground height from the nearest contours on either side and store it in the export with the source marked as approximate. Manual override remains available.
+Implemented in milestone 5. Path climb and grade are not part of this milestone.
+
+- Contour overlay: `tiler/build_contours.py` reads PolylineZ shapefiles from each `<sheet>SHP` folder and writes a simplified cache. Source shapefiles are not modified. The viewer loads the cache on a worker thread. The overlay is off by default, toggled from the View menu or the C key, and the choice is saved in the project's view settings. The interval can be 0.5, 1, 2, 5 or 10 m. Index contours every 5 m, or every 10 m when the interval is 10 m, are drawn heavier, with elevation labels at close zoom. Depressions, when the shapefile marks them, are dashed.
+- The status bar shows elevation under the cursor when a contour cache is loaded. The Info tool shows elevation at the clicked cell centre.
+- Room elevation: each exported room has `elevationM`, `elevationFt` and `elevationSource` (`contours` or `manual`). Contour elevation is interpolated from the nearest contours on either side of the room anchor. A manual override is available in the room panel. Rooms outside contour coverage export null and get a validation warning. Fast-travel-only rooms without a position are exempt.
 - The 552B contour file records heights in metres relative to CGVD28. Phone GPS altitude is often less reliable, so keep it separate.
 - Lidar/LAZ is out of scope; a 3D overworld map could revisit it much later.
 
@@ -573,7 +576,7 @@ Imported media can stay where they are or be copied into `media/originals`; impo
 | M2: Rooms and photos | Project save and autosave, dialog and drag-and-drop import of JPEG/HEIC, place rooms, convert filler cells, assign directional still views, fast-travel modes, areas, undo, import from HTML export | A set of photos, including some without GPS, can be dropped in, arranged into directional room views, closed and reopened unchanged. |
 | M3: Paths | Draw and edit paths, including through filler cells; one-way and two-way, path types, bends, exit labels, measure tool, open ends, loops, and the Info tool | A ferry path between the waterfront and Saysutshun and a one-way trail save and reload correctly. Implemented: each path stores length and true-north departure and arrival bearings from the first and last segments, including bends. Loose ends and loops are allowed here and become M4 warnings. |
 | M4: Export and validation | Game JSON, renamed media copies, reference and posterized images, validation panel, example LÖVE loader | The LÖVE reader loads the exported rooms, directional views, exits, fast-travel modes and posterized map; clicking a validation warning selects the affected room, photo or path. Implemented: export writes a dated folder, renamed photo copies, a rename log, and the three map images. Loose ends and loops are warnings. |
-| M5: Optional additions | Contours and elevation | Added only if the earlier milestones are in use. |
+| M5: Contours and elevation | Toggleable contour overlay and room ground elevation in the export | Implemented: contour cache, overlay, cursor and Info elevation, and exported `elevationM` / `elevationFt` with a contours or manual source. Path climb and grade were not included. |
 
 Validation errors block export: broken references, duplicate IDs, no starting room, a starting room that has been converted to filler, and a room without a position unless it is fast-travel only. Warnings allow export after review: rooms unreachable by walking paths from the starting room, rooms from which the player cannot return because of one-way paths, rooms with no views or photos, missing media files, unassigned photos, views without a heading, positioned rooms outside the imagery, duplicate room names, a fast-travel-only room with a walking path, and paths with a loose end or a loop. Fast-travel-only rooms do not warn about missing walking paths; they are listed as info because they are reached by fast travel. Clicking a validation item selects the room, photo or path it concerns.
 
