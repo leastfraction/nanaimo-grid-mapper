@@ -59,6 +59,30 @@ python app/mapper.py "D:\NANAIMO MAPPER\tiles"
 
 Drag to pan. The mouse wheel zooms around the cursor. `+` and `-` zoom around the centre. The status bar shows UTM metres and latitude/longitude. The hex grid is 100 m (328 ft) by default and can be changed. Squares are optional.
 
+## Rooms and photos
+
+Create a project folder, then open the viewer on the tile pyramid and the project:
+
+```
+python app/mapper.py "D:\NANAIMO MAPPER\tiles" --project "D:\NANAIMO MAPPER\world\world.project.json"
+```
+
+Or use **File → New project** and choose `D:\NANAIMO MAPPER\world`.
+
+Import JPEG or HEIC photos with **File → Import photos**, or drop files and folders onto the map. By default the app copies photos into `media/originals` and leaves the originals where they are. It never moves, renames or deletes the source files.
+
+Photos with GPS appear as markers. Photos without GPS stay in **Unassigned**. Choose **Assign photo**, select a photo, then click a room or click the map to create a room there. A click on the map also records a position for a photo that had no GPS.
+
+**Place room** creates an empty room. **Convert cell** turns a filler cell into a room, or a room back into filler. The inspector edits the room name, area, fast-travel mode and the selected view heading. View IDs stay the same when headings change.
+
+Photo markers are large circles with a halo. Blue means unassigned, orange means assigned, and the selected photo has a yellow outline. A wedge shows the compass heading. Hover a marker to see the filename and a thumbnail. Click a marker to select that photo. Tick **Photo filename labels** to show names beside the markers.
+
+Select a map room and click **Set as starting room**. Only one room is the start, and it cannot be fast-travel only. Moving the start to another room asks for confirmation. The start room is marked START on the map. The game treats that room as unlocked for fast travel from the beginning.
+
+The project saves itself shortly after each edit. **File → Save project** saves immediately. Backups are kept in `backups`. **File → Import HTML export** reads the old `game-world-grid.json` file and creates one room per occupied cell.
+
+Ctrl+Z and Ctrl+Y undo and redo project edits. Removing a room or photo only removes it from the project.
+
 Tick **Draw focus area** and drag a rectangle. Click a rectangle, or pick it in the Focus areas list, then press Delete or **Delete selected**. **Clear all** asks for confirmation. Ctrl+Z undoes the last add, delete or clear. The list shows each rectangle's size and area. Rectangles are saved in `focus-areas.json`; the previous file is kept as `focus-areas.json.bak`.
 
 On Linux the same commands work with local paths.
@@ -88,7 +112,7 @@ Original orthophotos, generated tiles, location photos and working projects stay
 python -m unittest discover -s tests -v
 ```
 
-The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. The viewer test needs a display. On Linux without a desktop, run it under Xvfb:
+The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, and assigning photos into room views. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
 
 ```
 xvfb-run -a python -m unittest discover -s tests -v

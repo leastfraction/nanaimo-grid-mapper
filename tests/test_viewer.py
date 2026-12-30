@@ -66,7 +66,7 @@ class ViewerTests(unittest.TestCase):
             app.save_focus_rects()
             self.assertTrue(os.path.isfile(focus_path + ".bak"))
             app.export_view(view)
-            root.destroy()
+            app.close_app()
 
             self.assertTrue(os.path.isfile(view))
             from PIL import Image
