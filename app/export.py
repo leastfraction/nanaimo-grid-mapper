@@ -13,6 +13,7 @@ from datetime import datetime
 
 from PIL import Image, ImageDraw, ImageFilter
 
+from app.contours import ContourIndex, load_level, metres_to_feet, room_elevation
 from app.geo import utm_to_latlon
 from app.grid import hex_corners, point_to_hex
 from app.media import heading_direction, register_heif
@@ -21,7 +22,7 @@ from app.project import derived_filler_cells, find_media, resolve_media_path
 from app.validate import export_blocked, validate_project
 
 EXPORT_FORMAT = "nanaimo-game-world"
-EXPORT_SCHEMA = 1
+EXPORT_SCHEMA = 2
 MAP_LONG_SIDE = 1800
 # Nanaimo magnetic declination is about 16 degrees east.
 DECLINATION_DEG = 16.0
@@ -59,7 +60,13 @@ def _cell_id(project: dict, position) -> str | None:
     return f"hex:{q},{r}"
 
 
-def build_game_world(project: dict, extent, view_files: dict[str, str], map_size: tuple[int, int]) -> dict:
+def build_game_world(
+    project: dict,
+    extent,
+    view_files: dict[str, str],
+    map_size: tuple[int, int],
+    contour_index: ContourIndex | None = None,
+) -> dict:
     refresh_all_paths(project)
     rooms_out = []
     exits_by_room: dict[str, list] = {room["id"]: [] for room in project["rooms"]}
@@ -134,6 +141,7 @@ def build_game_world(project: dict, extent, view_files: dict[str, str], map_size
                     "direction": heading_direction(heading),
                 }
             )
+        elevation, source = room_elevation(room, contour_index)
         rooms_out.append(
             {
                 "id": room["id"],
@@ -146,6 +154,9 @@ def build_game_world(project: dict, extent, view_files: dict[str, str], map_size
                 "views": views,
                 "exits": exits_by_room.get(room["id"], []),
                 "fast_travel": room.get("fast_travel") or "none",
+                "elevationM": elevation,
+                "elevationFt": None if elevation is None else round(metres_to_feet(elevation), 1),
+                "elevationSource": source,
             }
         )
 
@@ -280,12 +291,16 @@ def export_world(
     colours: int = 16,
     blur: float = 0.0,
     long_side: int = MAP_LONG_SIDE,
+    contours_folder: str | None = None,
 ) -> str:
     extent = None
     if tiles_folder and os.path.isfile(os.path.join(tiles_folder, "tiles.json")):
         with open(os.path.join(tiles_folder, "tiles.json"), "r", encoding="utf-8") as handle:
             extent = [float(v) for v in json.load(handle)["extent"]]
-    issues = validate_project(project, project_path, extent)
+    contour_index = None
+    if contours_folder and os.path.isfile(os.path.join(contours_folder, "contours.json")):
+        contour_index = ContourIndex(load_level(contours_folder, 0))
+    issues = validate_project(project, project_path, extent, contour_index)
     if export_blocked(issues):
         messages = "; ".join(issue["message"] for issue in issues if issue["severity"] == "error")
         raise ValueError(messages)
@@ -330,7 +345,7 @@ def export_world(
     annotated.save(os.path.join(tmp_dir, "map-annotated.png"))
     poster.save(os.path.join(tmp_dir, "map-posterized.png"))
 
-    world = build_game_world(project, extent, view_files, reference.size)
+    world = build_game_world(project, extent, view_files, reference.size, contour_index)
     with open(os.path.join(tmp_dir, "game-world.json"), "w", encoding="utf-8") as handle:
         json.dump(world, handle, indent=2)
         handle.write("\n")

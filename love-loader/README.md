@@ -1,6 +1,6 @@
 # LÖVE map reader
 
-Minimal LÖVE 2D reader for an exported game world. It loads rooms, directional views, exits, fast-travel modes and the posterized map. Game logic stays in the real game.
+Minimal LÖVE 2D reader for an exported game world. Schema versions 1 and 2 are accepted. Schema 2 rooms may include `elevationM`, `elevationFt` and `elevationSource`. It loads rooms, directional views, exits, fast-travel modes and the posterized map. Game logic stays in the real game.
 
 View IDs are stable, so a later cinemagraph can attach to a view. North Wind draws a still `room.png` with a looped sprite-sheet patch described in `scene.lua`; this reader keeps those view IDs easy to reuse.
 

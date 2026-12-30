@@ -39,7 +39,7 @@ def _reachable(graph: dict[str, set[str]], start: str | None) -> set[str]:
     return seen
 
 
-def validate_project(project: dict, project_path: str | None = None, extent=None) -> list[dict]:
+def validate_project(project: dict, project_path: str | None = None, extent=None, contour_index=None) -> list[dict]:
     issues: list[dict] = []
     rooms = project.get("rooms", [])
     room_ids = [room["id"] for room in rooms]
@@ -85,6 +85,12 @@ def validate_project(project: dict, project_path: str | None = None, extent=None
                 issues.append(_issue("error", f"View {view['id']} refers to a missing photo.", room=room["id"]))
             if view.get("headingDeg") is None:
                 issues.append(_issue("warning", f"View {view['id']} has no heading.", room=room["id"], media=view.get("media")))
+        if room.get("position") and room.get("elevationSource") != "manual" and contour_index is not None:
+            from app.contours import room_elevation
+
+            elevation, _source = room_elevation(room, contour_index)
+            if elevation is None:
+                issues.append(_issue("warning", f"{room['name']} is outside contour coverage.", room=room["id"]))
         if extent and room.get("position"):
             easting, northing = room["position"]
             west, south, east, north = extent

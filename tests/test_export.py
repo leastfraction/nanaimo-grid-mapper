@@ -66,7 +66,7 @@ class ExportTests(unittest.TestCase):
         with open(os.path.join(folder, "game-world.json"), "r", encoding="utf-8") as handle:
             world = json.load(handle)
         self.assertEqual(world["format"], "nanaimo-game-world")
-        self.assertEqual(world["schemaVersion"], 1)
+        self.assertEqual(world["schemaVersion"], 2)
         self.assertEqual(world["startRoom"], start["id"])
         rooms = {room["id"]: room for room in world["rooms"]}
         self.assertEqual(rooms[start["id"]]["fast_travel"], "unlock_on_visit")

@@ -27,6 +27,7 @@ from app.focus import (
     save_focus_file,
     union_area_m2,
 )
+from app.contours import ContourIndex, INTERVALS_M, level_for_zoom, load_level, load_meta, metres_to_feet
 from app.geo import (
     ORIGIN_E,
     ORIGIN_N,
@@ -136,7 +137,7 @@ def json_load(path: str):
 
 
 class MapperApp:
-    def __init__(self, root: tk.Tk, tiles_folder: str | None = None):
+    def __init__(self, root: tk.Tk, tiles_folder: str | None = None, contours_folder: str | None = None):
         self.root = root
         self.root.title("Nanaimo grid mapper")
         self.root.geometry("1280x800")
@@ -147,6 +148,17 @@ class MapperApp:
         self.drag_start = None
         self.panning = False
         self.grid_visible = tk.BooleanVar(value=True)
+        self.contours_visible = tk.BooleanVar(value=False)
+        self.contour_interval = tk.DoubleVar(value=2.0)
+        self.contour_folder = contours_folder
+        self.contour_meta = None
+        self.contour_lines: dict[int, list] = {}
+        self.contour_index: ContourIndex | None = None
+        self._contour_loading: set[int] = set()
+        self._contour_requests: queue.Queue = queue.Queue()
+        self._contour_done: queue.Queue = queue.Queue()
+        self._contour_worker = threading.Thread(target=self._contour_worker_loop, daemon=True)
+        self._contour_worker.start()
         self.grid_type = tk.StringVar(value="hex")
         self.cell_size = tk.DoubleVar(value=DEFAULT_CELL_SIZE_M)
         self.focus_mode = tk.BooleanVar(value=False)
@@ -175,11 +187,14 @@ class MapperApp:
         self.editor = ProjectEditor(self)
         if tiles_folder:
             self.open_tiles(tiles_folder)
+        if contours_folder:
+            self.open_contours(contours_folder)
 
     def _build_ui(self) -> None:
         menubar = tk.Menu(self.root)
         file_menu = tk.Menu(menubar, tearoff=0)
         file_menu.add_command(label="Open tile folder…", command=self.choose_tiles)
+        file_menu.add_command(label="Open contour cache…", command=self.choose_contours)
         file_menu.add_command(label="Save focus rectangles", command=self.save_focus_rects)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.root.destroy)
@@ -188,7 +203,19 @@ class MapperApp:
         view_menu = tk.Menu(menubar, tearoff=0)
         view_menu.add_command(label="Fit all imagery", command=self.fit_all)
         view_menu.add_checkbutton(label="Show grid", variable=self.grid_visible, command=self.redraw)
+        view_menu.add_checkbutton(label="Show contours", variable=self.contours_visible, command=self.apply_contour_visibility)
+        interval_menu = tk.Menu(view_menu, tearoff=0)
+        for interval in INTERVALS_M:
+            interval_menu.add_radiobutton(
+                label=f"{interval:g} m",
+                variable=self.contour_interval,
+                value=interval,
+                command=self.on_contour_interval,
+            )
+        view_menu.add_cascade(label="Contour interval", menu=interval_menu)
         menubar.add_cascade(label="View", menu=view_menu)
+        self.root.bind("<c>", lambda _e: self.toggle_contours())
+        self.root.bind("<C>", lambda _e: self.toggle_contours())
         self.root.config(menu=menubar)
 
         toolbar = ttk.Frame(self.root, padding=4)
@@ -282,6 +309,7 @@ class MapperApp:
             loaded = True
         if loaded:
             self.schedule_redraw()
+        self._poll_contours()
         if self._closed:
             return
         try:
@@ -303,6 +331,129 @@ class MapperApp:
             self._load_requests.put((self.pyramid, key))
         return None
 
+    def _contour_worker_loop(self) -> None:
+        while True:
+            item = self._contour_requests.get()
+            if item is None:
+                return
+            folder, level = item
+            try:
+                lines = load_level(folder, level)
+            except Exception:
+                lines = []
+            self._contour_done.put((level, lines))
+
+    def choose_contours(self) -> None:
+        folder = filedialog.askdirectory(title="Open contour cache folder")
+        if folder:
+            self.open_contours(folder)
+
+    def open_contours(self, folder: str) -> None:
+        self.contour_folder = folder
+        self.contour_meta = load_meta(folder)
+        self.contour_lines.clear()
+        self.contour_index = None
+        self._request_contour_level(0)
+        self._request_contour_level(level_for_zoom(self.metres_per_pixel))
+        self.schedule_redraw()
+
+    def _request_contour_level(self, level: int) -> None:
+        if not self.contour_folder or level in self.contour_lines or level in self._contour_loading:
+            return
+        self._contour_loading.add(level)
+        self._contour_requests.put((self.contour_folder, level))
+
+    def _poll_contours(self) -> None:
+        loaded = False
+        while True:
+            try:
+                level, lines = self._contour_done.get_nowait()
+            except queue.Empty:
+                break
+            self._contour_loading.discard(level)
+            self.contour_lines[level] = lines
+            if level == 0:
+                self.contour_index = ContourIndex(lines)
+            loaded = True
+        if loaded:
+            self.schedule_redraw()
+
+    def toggle_contours(self) -> None:
+        self.contours_visible.set(not self.contours_visible.get())
+        self.apply_contour_visibility()
+
+    def apply_contour_visibility(self) -> None:
+        if self.contours_visible.get() and not self.contour_folder:
+            self.contours_visible.set(False)
+            messagebox.showinfo("Contours", "Open a contour cache folder first.")
+        self._save_view_settings()
+        self.redraw()
+
+    def on_contour_interval(self) -> None:
+        self._save_view_settings()
+        self.redraw()
+
+    def _save_view_settings(self) -> None:
+        editor = getattr(self, "editor", None)
+        if not editor or not editor.project:
+            return
+        editor.project["view"] = {
+            "contours": bool(self.contours_visible.get()),
+            "contourIntervalM": float(self.contour_interval.get()),
+        }
+        editor.schedule_save()
+
+    def apply_view_settings(self, project: dict) -> None:
+        view = project.get("view") or {}
+        self.contour_interval.set(float(view.get("contourIntervalM") or 2.0))
+        want = bool(view.get("contours"))
+        if want and self.contour_folder:
+            self.contours_visible.set(True)
+        else:
+            self.contours_visible.set(False)
+        self.redraw()
+
+    def _draw_contours(self) -> None:
+        level = level_for_zoom(self.metres_per_pixel)
+        self._request_contour_level(level)
+        self._poll_contours()
+        lines = self.contour_lines.get(level)
+        if not lines:
+            return
+        width = self.canvas.winfo_width()
+        height = self.canvas.winfo_height()
+        west, north = self.screen_to_world(0, 0)
+        east, south = self.screen_to_world(width, height)
+        interval = float(self.contour_interval.get() or 2.0)
+        index_step = 10.0 if interval >= 10.0 else 5.0
+        show_labels = self.metres_per_pixel <= 2.5
+        for line in lines:
+            elevation = float(line["z"])
+            steps = elevation / interval
+            if abs(steps - round(steps)) > 0.02:
+                continue
+            points = line["points"]
+            xs = [point[0] for point in points]
+            ys = [point[1] for point in points]
+            if max(xs) < west or min(xs) > east or max(ys) < south or min(ys) > north:
+                continue
+            screen = []
+            for easting, northing in points:
+                x, y = self.world_to_screen(easting, northing)
+                screen.extend((x, y))
+            index = abs((elevation / index_step) - round(elevation / index_step)) < 0.02
+            colour = "#7ec8ff" if line.get("depression") else ("#f2e2a2" if index else "#c8b48a")
+            self.canvas.create_line(
+                *screen,
+                fill=colour,
+                width=2 if index else 1,
+                dash=(4, 3) if line.get("depression") else (),
+            )
+            if show_labels and index and len(points) >= 2:
+                mid = points[len(points) // 2]
+                x, y = self.world_to_screen(mid[0], mid[1])
+                self.canvas.create_text(x, y, text=f"{elevation:g}", fill="#fff4cc", font=("TkDefaultFont", 8))
+
     def close_app(self) -> None:
         self._closed = True
         if getattr(self, "editor", None):
@@ -314,6 +465,7 @@ class MapperApp:
                 self.editor._autosave_job = None
             self.editor.save_now()
         self._load_requests.put(None)
+        self._contour_requests.put(None)
         try:
             pending = self.root.tk.call("after", "info")
         except tk.TclError:
@@ -579,6 +731,12 @@ class MapperApp:
                 col, row = square_cell(easting, northing, cell)
                 parts.append(f"sq:{col},{row}")
         parts.append(format_metres_feet(cell))
+        if easting is not None and northing is not None and self.contour_index is not None:
+            elevation = self.contour_index.elevation_at(easting, northing)
+            if elevation is None:
+                parts.append("elev —")
+            else:
+                parts.append(f"elev {elevation:.1f} m ({metres_to_feet(elevation):.0f} ft)")
         if self.pyramid:
             parts.append(f"{self.metres_per_pixel:.3f} m/px")
         self.status.config(text="   |   ".join(parts))
@@ -610,6 +768,8 @@ class MapperApp:
             return
         self._draw_tiles()
         self._draw_focus()
+        if self.contours_visible.get():
+            self._draw_contours()
         if self.grid_visible.get() and not self.panning:
             self._draw_grid()
         if getattr(self, "editor", None):
@@ -761,6 +921,7 @@ def parse_args(argv=None):
     parser.add_argument("--quit", action="store_true", help="Exit after the first draw, used by tests.")
     parser.add_argument("--goto", choices=list(AREAS), help="Centre the view on a named area.")
     parser.add_argument("--project", help="Project JSON to open.")
+    parser.add_argument("--contours", help="Contour cache folder containing contours.json.")
     return parser.parse_args(argv)
 
 
@@ -772,7 +933,7 @@ def main(argv=None) -> None:
         root = TkinterDnD.Tk()
     except Exception:
         root = tk.Tk()
-    app = MapperApp(root, args.tiles)
+    app = MapperApp(root, args.tiles, args.contours)
     if args.project:
         app.editor.load_from(args.project)
     if args.goto:
