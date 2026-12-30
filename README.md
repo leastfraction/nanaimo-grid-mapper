@@ -99,6 +99,35 @@ Ctrl+Z and Ctrl+Y undo and redo project edits. Removing a room detaches its path
 
 Tick **Draw focus area** and drag a rectangle. Click a rectangle, or pick it in the Focus areas list, then press Delete or **Delete selected**. **Clear all** asks for confirmation. Ctrl+Z undoes the last add, delete or clear. The list shows each rectangle's size and area. Rectangles are saved in `focus-areas.json`; the previous file is kept as `focus-areas.json.bak`.
 
+## Export and validation
+
+Click **Validate** to list errors, warnings and info. Click an item to select the room, photo or path it concerns. Errors block export. Warnings do not.
+
+**File → Export game world** opens the posterize preview. Set the number of colours and the optional blur, then export. The mapper writes a new dated folder under `world\exports`:
+
+```
+game-world.json
+rename-log.csv
+media\
+map-reference.png
+map-annotated.png
+map-posterized.png
+```
+
+Photo copies are renamed like `bp_r0001_01.jpg`. The rename log records each original path and the exported name. Original photos are not renamed, moved or deleted. HEIC views are converted to JPEG for LÖVE.
+
+The reference and annotated maps are about 1,800 px on the long side. The posterized map uses the same size and extent, with no room or path marks baked in.
+
+## LÖVE loader
+
+After exporting, run the example reader. LÖVE is the same runtime used by North Wind.
+
+```
+love love-loader "D:\NANAIMO MAPPER\world\exports\2026-12-30_120000"
+```
+
+Click a room marker to open it. Left and Right change the view. Click an exit in the side list to walk that path. The side panel shows the fast-travel mode and the stable view ID.
+
 On Linux the same commands work with local paths.
 
 ## Repository layout
@@ -115,6 +144,7 @@ app/grid.py
 app/project.py
 app/paths.py
 app/export.py
+app/validate.py
 love-loader/
 tests/
 ```
@@ -127,7 +157,7 @@ Original orthophotos, generated tiles, location photos and working projects stay
 python -m unittest discover -s tests -v
 ```
 
-The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, assigning photos into room views, path bearings and length, one-way and two-way paths, open and loop paths, attaching and detaching loose ends, path-node undo, and the cell lookup used by Info. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
+The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, assigning photos into room views, path bearings and length, one-way and two-way paths, open and loop paths, attaching and detaching loose ends, path-node undo, the cell lookup used by Info, the export schema, renamed-copy safety, validation rules, and posterize output. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
 
 ```
 xvfb-run -a python -m unittest discover -s tests -v

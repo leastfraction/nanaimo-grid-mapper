@@ -492,7 +492,7 @@ The project stores one starting room in `startRoom`. It must be a map room with 
 
 Put a minimal LÖVE reader in `love-loader/`. It reads the exported map data and leaves game behaviour to the engine.
 
-- Read `game-world.json` with a bundled Lua JSON decoder, since LÖVE has no built-in JSON reader. Use `love.filesystem` and check that `schemaVersion` is supported.
+- Read `game-world.json` with a bundled Lua JSON decoder, since LÖVE has no built-in JSON reader. The decoder in `love-loader/json.lua` is MIT, written for this project. Check that `schemaVersion` is supported. The example reader accepts the export folder as an argument so it can open a folder outside the LÖVE source directory.
 - Return the map data together with lookup tables for rooms, views and paths by ID, preserving view headings, exit bearings and each room's `fast_travel` mode.
 - Resolve relative, forward-slash paths to exported photos and map images.
 - Convert normalized map coordinates to a displayed map size.
@@ -524,7 +524,7 @@ nanaimo-grid-mapper/
     build_tiles.py
   app/
     mapper.py             tkinter app
-    geo.py, grid.py, project.py, paths.py, export.py
+    geo.py, grid.py, project.py, paths.py, export.py, validate.py
   love-loader/            minimal LÖVE map reader and a small sample world
   tests/
 ```
@@ -572,10 +572,10 @@ Imported media can stay where they are or be copied into `media/originals`; impo
 | M1: Tiler and viewer | Preprocessing script, coordinate conversion, pan and zoom, area shortcuts, both grid types | Bowen Park and Saysutshun display as one map without visible gaps or seams; cursor coordinates agree with known locations; the viewer runs on Windows and Linux. |
 | M2: Rooms and photos | Project save and autosave, dialog and drag-and-drop import of JPEG/HEIC, place rooms, convert filler cells, assign directional still views, fast-travel modes, areas, undo, import from HTML export | A set of photos, including some without GPS, can be dropped in, arranged into directional room views, closed and reopened unchanged. |
 | M3: Paths | Draw and edit paths, including through filler cells; one-way and two-way, path types, bends, exit labels, measure tool, open ends, loops, and the Info tool | A ferry path between the waterfront and Saysutshun and a one-way trail save and reload correctly. Implemented: each path stores length and true-north departure and arrival bearings from the first and last segments, including bends. Loose ends and loops are allowed here and become M4 warnings. |
-| M4: Export and validation | Game JSON, renamed media copies, reference and posterized images, validation panel, example LÖVE loader | The LÖVE reader loads the exported rooms, directional views, exits, fast-travel modes and posterized map; clicking a validation warning selects the affected room, photo or path. |
+| M4: Export and validation | Game JSON, renamed media copies, reference and posterized images, validation panel, example LÖVE loader | The LÖVE reader loads the exported rooms, directional views, exits, fast-travel modes and posterized map; clicking a validation warning selects the affected room, photo or path. Implemented: export writes a dated folder, renamed photo copies, a rename log, and the three map images. Loose ends and loops are warnings. |
 | M5: Optional additions | Contours and elevation | Added only if the earlier milestones are in use. |
 
-Validation errors block export: broken references, duplicate IDs, no starting room, a starting room that has been converted to filler, and a room without a position unless it is fast-travel only. Warnings allow export after review: rooms unreachable by walking paths from the starting room, rooms from which the player cannot return because of one-way paths, rooms with no media, missing media files, unassigned photos, views without a heading, positioned rooms outside the imagery, and paths with a loose end or a loop. Fast-travel-only rooms do not warn about missing walking paths.
+Validation errors block export: broken references, duplicate IDs, no starting room, a starting room that has been converted to filler, and a room without a position unless it is fast-travel only. Warnings allow export after review: rooms unreachable by walking paths from the starting room, rooms from which the player cannot return because of one-way paths, rooms with no views or photos, missing media files, unassigned photos, views without a heading, positioned rooms outside the imagery, duplicate room names, a fast-travel-only room with a walking path, and paths with a loose end or a loop. Fast-travel-only rooms do not warn about missing walking paths; they are listed as info because they are reached by fast travel. Clicking a validation item selects the room, photo or path it concerns.
 
 ## Decisions
 
