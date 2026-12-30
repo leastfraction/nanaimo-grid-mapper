@@ -76,8 +76,23 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(loaded["rooms"][0]["views"][0]["id"], view["id"])
         self.assertEqual(loaded["rooms"][0]["views"][0]["headingDeg"], 40)
         self.assertEqual(loaded["media"][0]["id"], media["id"])
+        self.assertEqual(loaded["startRoom"], room["id"])
         self.assertTrue(os.path.isdir(os.path.join(folder, "backups")))
         self.assertEqual(unassigned_media(loaded), [])
+
+    def test_start_room_must_be_a_map_room(self):
+        from app.project import set_start_room
+
+        project = new_project()
+        first = place_room(project, "Park entrance", [430066.0, 5447309.0], "bowen-park")
+        second = place_room(project, "River path", [430092.0, 5447330.0], "bowen-park")
+        shop = place_room(project, "Shop", None, "downtown", "fast_travel_only")
+        self.assertEqual(project["startRoom"], first["id"])
+        set_start_room(project, second["id"])
+        self.assertEqual(project["startRoom"], second["id"])
+        with self.assertRaises(ValueError):
+            set_start_room(project, shop["id"])
+        self.assertEqual(project["startRoom"], second["id"])
 
     def test_copy_leaves_original_unchanged(self):
         folder = tempfile.mkdtemp(prefix="nanaimo-copy-")

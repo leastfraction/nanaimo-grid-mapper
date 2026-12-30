@@ -227,6 +227,7 @@ The project file is the source of truth. It stores stable IDs and measured posit
 - Read the heading from EXIF `GPSImgDirection` or set it manually by typing degrees or drawing an arrow. A view can also have a description as its name.
 - Changing a view's heading does not overwrite the compass heading recorded in the original media metadata. A view without a heading stays unset until Jason supplies one.
 - Media not referenced by any room's views are unassigned. The first view is the room's representative image in the mapper and a fallback for the game.
+- Photo markers are large enough to read on light and dark imagery, with a contrasting halo. Unassigned and assigned photos use different colours, the selected photo is highlighted, and a heading draws a direction wedge. Hovering a marker shows the filename and a thumbnail. Filename labels are optional.
 - Views do not store exits. Export every room's exit bearings and every view's heading; the game determines which exits are visible in a view.
 - On entering a room, the game opens the view closest to the player's direction of travel. The mapper only exports the headings and path bearings needed for this.
 - Cinemagraphs are made later, outside the mapper, from the original photos or other photos of the same place. Keep view IDs stable so later tools or the engine can attach cinemagraphs to them. Video cut-scenes are handled in the engine.
@@ -240,6 +241,8 @@ The project file is the source of truth. It stores stable IDs and measured posit
 | `fast_travel_only` | A room reached by fast travel, such as some downtown locations or shops reachable from any cell. After leaving, the game returns the player to the cell they came from. |
 
 A fast-travel-only room needs no walking paths and no adjacent cells. It can have a map position, or its `position` can be null. Without a position, it appears in the room list, and its exported coordinates, map position and cell are null. Such a room does not occupy a cell or generate filler. Give it a position before drawing any walking path to it.
+
+The project stores one starting room in `startRoom`. It must be a map room with a position, and it cannot be `fast_travel_only`. The game treats the start room as unlocked for fast travel from the start; it is the only location unlocked automatically. Setting a different room as the start moves the start away from the previous room. The mapper marks the start room with a distinct START marker.
 
 ### Example project file (illustrative data)
 
@@ -459,6 +462,7 @@ A fast-travel-only room needs no walking paths and no adjacent cells. It can hav
 - An exit's `bearingDeg` follows the first path segment leaving the room. Its `arrivalBearingDeg` follows the last path segment entering the destination.
 - Two-way paths remain one path record and produce an exit in both rooms. A one-way path produces an exit only in its starting room.
 - The filler list in this example is shortened. A real export includes unoccupied neighbours of positioned rooms when filler is enabled, cells crossed by paths, and manually added filler, without duplicating occupied cells.
+- The game treats `startRoom` as unlocked for fast travel from the start. No other room is unlocked automatically.
 - The export is engine-neutral JSON, with image formats chosen for LÖVE 2D first. Defold or Godot can read the same data.
 - Game map coordinates run from 0 to 1 across the exported extent, with x to the east and y downward. The game can multiply them by its own map size.
 - Export a downscaled reference image, about 1,800 px on its long side, plus an annotated copy showing rooms, paths and grid.

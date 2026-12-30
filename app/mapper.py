@@ -524,6 +524,8 @@ class MapperApp:
             self.focus_summary.config(text="No focus areas")
 
     def on_motion(self, event) -> None:
+        if getattr(self, "editor", None):
+            self.editor.hover(event.x, event.y, event.x_root, event.y_root)
         self._pending_status = self.screen_to_world(event.x, event.y)
         if self._status_job is None:
             self._status_job = self.root.after(REDRAW_MS, self._flush_status)

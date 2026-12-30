@@ -159,9 +159,49 @@ def place_room(
     }
     project["nextRoomNumber"] += 1
     project["rooms"].append(room)
-    if project.get("startRoom") is None and position is not None:
+    if (
+        project.get("startRoom") is None
+        and position is not None
+        and fast_travel != "fast_travel_only"
+    ):
         project["startRoom"] = room["id"]
     return room
+
+
+def start_room_error(room: dict | None) -> str | None:
+    if room is None:
+        return "That room is not on the map."
+    if room.get("fast_travel") == "fast_travel_only" or not room.get("position"):
+        return "The starting room must be a map room, not a fast-travel-only room."
+    return None
+
+
+def set_start_room(project: dict, room_id: str) -> None:
+    room = find_room(project, room_id)
+    error = start_room_error(room)
+    if error:
+        raise ValueError(error)
+    project["startRoom"] = room_id
+
+
+def room_for_media(project: dict, media_id: str) -> dict | None:
+    for room in project["rooms"]:
+        for view in room.get("views", []):
+            if view.get("media") == media_id:
+                return room
+    return None
+
+
+def media_heading(project: dict, media_id: str) -> float | None:
+    room = room_for_media(project, media_id)
+    if room:
+        for view in room.get("views", []):
+            if view.get("media") == media_id and view.get("headingDeg") is not None:
+                return float(view["headingDeg"])
+    media = find_media(project, media_id)
+    if media and media.get("headingDeg") is not None:
+        return float(media["headingDeg"])
+    return None
 
 
 def add_view(project: dict, room: dict, media_id: str, heading: float | None = None, heading_ref: str | None = None) -> dict:
@@ -202,11 +242,11 @@ def set_view_heading(view: dict, heading: float | None) -> None:
 
 def remove_room(project: dict, room_id: str) -> None:
     project["rooms"] = [room for room in project["rooms"] if room["id"] != room_id]
+    if project.get("startRoom") == room_id:
+        project["startRoom"] = None
     project["paths"] = [
         path for path in project.get("paths", []) if path.get("from") != room_id and path.get("to") != room_id
     ]
-    if project.get("startRoom") == room_id:
-        project["startRoom"] = project["rooms"][0]["id"] if project["rooms"] else None
 
 
 def convert_room_to_filler(project: dict, room_id: str) -> None:
@@ -214,6 +254,8 @@ def convert_room_to_filler(project: dict, room_id: str) -> None:
     if room is None or not room.get("position"):
         return
     project["rooms"] = [item for item in project["rooms"] if item["id"] != room_id]
+    if project.get("startRoom") == room_id:
+        project["startRoom"] = None
     project.setdefault("inactiveRooms", []).append(room)
     project.setdefault("filler", []).append({"position": list(room["position"]), "roomId": room_id})
 

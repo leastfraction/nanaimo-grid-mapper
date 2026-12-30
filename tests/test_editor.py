@@ -66,6 +66,18 @@ class EditorTests(unittest.TestCase):
             room = editor.project["rooms"][0]
             self.assertEqual(room["views"][0]["headingDeg"], 55)
             view_id = room["views"][0]["id"]
+            self.assertEqual(editor.project["startRoom"], room["id"])
+            editor.selected_room = editor.project["rooms"][1]["id"]
+            from unittest.mock import patch
+
+            with patch("app.editor.messagebox.askyesno", return_value=True):
+                editor.make_start_room()
+            self.assertEqual(editor.project["startRoom"], editor.project["rooms"][1]["id"])
+            editor.undo()
+            self.assertEqual(editor.project["startRoom"], room["id"])
+            editor.select_media(located_media["id"], centre=False)
+            self.assertEqual(editor.selected_media, located_media["id"])
+            self.assertEqual(editor.selected_room, room["id"])
 
             editor.save_now()
             app.close_app()
@@ -73,6 +85,7 @@ class EditorTests(unittest.TestCase):
             reopened = load_project(os.path.join(project_dir, "world.project.json"))
             self.assertEqual(len(reopened["rooms"]), 2)
             self.assertEqual(reopened["rooms"][0]["views"][0]["id"], view_id)
+            self.assertEqual(reopened["startRoom"], reopened["rooms"][0]["id"])
             self.assertEqual(unassigned_media(reopened), [])
             with open(located, "rb") as handle:
                 self.assertEqual(handle.read(), before)
