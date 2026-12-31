@@ -197,7 +197,7 @@ class MapperApp:
         file_menu.add_command(label="Open contour cache…", command=self.choose_contours)
         file_menu.add_command(label="Save focus rectangles", command=self.save_focus_rects)
         file_menu.add_separator()
-        file_menu.add_command(label="Exit", command=self.root.destroy)
+        file_menu.add_command(label="Exit", command=self.close_app)
         menubar.add_cascade(label="File", menu=file_menu)
         self.file_menu = file_menu
         view_menu = tk.Menu(menubar, tearoff=0)
@@ -214,8 +214,7 @@ class MapperApp:
             )
         view_menu.add_cascade(label="Contour interval", menu=interval_menu)
         menubar.add_cascade(label="View", menu=view_menu)
-        self.root.bind("<c>", lambda _e: self.toggle_contours())
-        self.root.bind("<C>", lambda _e: self.toggle_contours())
+        self._space_down = False
         self.root.config(menu=menubar)
 
         toolbar = ttk.Frame(self.root, padding=4)
@@ -229,21 +228,22 @@ class MapperApp:
         self.area_choice.pack(side=tk.LEFT, padx=4)
         self.area_choice.bind("<<ComboboxSelected>>", self.goto_area)
         ttk.Checkbutton(toolbar, text="Grid", variable=self.grid_visible, command=self.redraw).pack(side=tk.LEFT, padx=(8, 2))
-        ttk.Radiobutton(toolbar, text="Hex", variable=self.grid_type, value="hex", command=self.redraw).pack(side=tk.LEFT)
-        ttk.Radiobutton(toolbar, text="Squares", variable=self.grid_type, value="square", command=self.redraw).pack(side=tk.LEFT)
+        ttk.Radiobutton(toolbar, text="Hex", variable=self.grid_type, value="hex", command=self.on_grid_changed).pack(side=tk.LEFT)
+        ttk.Radiobutton(toolbar, text="Squares", variable=self.grid_type, value="square", command=self.on_grid_changed).pack(side=tk.LEFT)
         ttk.Label(toolbar, text="Cell").pack(side=tk.LEFT, padx=(8, 2))
         self.cell_spin = ttk.Spinbox(
             toolbar, from_=10, to=500, increment=5, textvariable=self.cell_size, width=6, command=self.redraw
         )
         self.cell_spin.pack(side=tk.LEFT)
-        self.cell_spin.bind("<Return>", lambda _e: self.redraw())
+        self.cell_spin.bind("<Return>", lambda _e: self.on_grid_changed())
+        self.cell_spin.bind("<FocusOut>", lambda _e: self.on_grid_changed())
         self.cell_label = ttk.Label(toolbar, text=format_metres_feet(DEFAULT_CELL_SIZE_M))
         self.cell_label.pack(side=tk.LEFT, padx=6)
         ttk.Checkbutton(toolbar, text="Draw focus area", variable=self.focus_mode).pack(side=tk.LEFT, padx=(8, 0))
 
         body = ttk.Frame(self.root)
         body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        self.canvas = tk.Canvas(body, background=BACKGROUND, highlightthickness=0, cursor="fleur")
+        self.canvas = tk.Canvas(body, background=BACKGROUND, highlightthickness=0, cursor="fleur", takefocus=True)
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         panel = ttk.Frame(body, padding=6, width=260)
@@ -263,6 +263,19 @@ class MapperApp:
         self.status.pack(side=tk.BOTTOM, fill=tk.X)
 
         self.canvas.bind("<Configure>", lambda _e: self.schedule_redraw())
+        self.canvas.bind("<c>", lambda _e: self.toggle_contours())
+        self.canvas.bind("<C>", lambda _e: self.toggle_contours())
+        self.canvas.bind("<KeyPress-space>", lambda _e: self._set_space(True))
+        self.canvas.bind("<KeyRelease-space>", lambda _e: self._set_space(False))
+        self.canvas.bind("<plus>", lambda _e: self.zoom_at_centre(0.8))
+        self.canvas.bind("<equal>", lambda _e: self.zoom_at_centre(0.8))
+        self.canvas.bind("<minus>", lambda _e: self.zoom_at_centre(1.25))
+        self.canvas.bind("<Delete>", lambda _e: self.delete_key())
+        self.canvas.bind("<BackSpace>", lambda _e: self.delete_key())
+        self.canvas.bind("<Control-z>", lambda _e: self._canvas_undo())
+        self.canvas.bind("<Control-y>", lambda _e: self._canvas_redo())
+        self.canvas.bind("<f>", lambda _e: self.frame_selection())
+        self.canvas.bind("<F>", lambda _e: self.frame_selection())
         self.canvas.bind("<ButtonPress-1>", self.on_press)
         self.canvas.bind("<B1-Motion>", self.on_drag)
         self.canvas.bind("<ButtonRelease-1>", self.on_release)
@@ -273,15 +286,15 @@ class MapperApp:
         self.canvas.bind("<MouseWheel>", self.on_wheel)
         self.canvas.bind("<Button-4>", lambda e: self.on_wheel_linux(e, -1))
         self.canvas.bind("<Button-5>", lambda e: self.on_wheel_linux(e, 1))
-        self.root.bind("<plus>", lambda _e: self.zoom_at_centre(0.8))
-        self.root.bind("<equal>", lambda _e: self.zoom_at_centre(0.8))
-        self.root.bind("<minus>", lambda _e: self.zoom_at_centre(1.25))
-        self.root.bind("<KP_Add>", lambda _e: self.zoom_at_centre(0.8))
-        self.root.bind("<KP_Subtract>", lambda _e: self.zoom_at_centre(1.25))
-        self.root.bind("<Delete>", lambda _e: self.delete_key())
-        self.root.bind("<BackSpace>", lambda _e: self.delete_key())
-        self.root.bind("<Control-z>", lambda _e: self.undo_focus())
-        self.root.bind("<Control-Z>", lambda _e: self.undo_focus())
+        self.canvas.bind("<plus>", lambda _e: self.zoom_at_centre(0.8))
+        self.canvas.bind("<equal>", lambda _e: self.zoom_at_centre(0.8))
+        self.canvas.bind("<minus>", lambda _e: self.zoom_at_centre(1.25))
+        self.canvas.bind("<Delete>", lambda _e: self.delete_key())
+        self.canvas.bind("<BackSpace>", lambda _e: self.delete_key())
+        self.canvas.bind("<Control-z>", lambda _e: self._canvas_undo())
+        self.canvas.bind("<Control-y>", lambda _e: self._canvas_redo())
+        self.canvas.bind("<f>", lambda _e: self.frame_selection())
+        self.canvas.bind("<F>", lambda _e: self.frame_selection())
         self.root.protocol("WM_DELETE_WINDOW", self.close_app)
 
     def _load_worker(self) -> None:
@@ -574,12 +587,65 @@ class MapperApp:
         factor = 0.8 ** steps if steps > 0 else 1.25 ** (-steps)
         self.zoom_at(self._wheel_pos[0], self._wheel_pos[1], factor)
 
+    def _set_space(self, down: bool) -> None:
+        self._space_down = down
+
+    def focus_is_text(self) -> bool:
+        widget = self.root.focus_get()
+        if widget is None:
+            return False
+        return widget.winfo_class() in {"Entry", "TEntry", "Spinbox", "TSpinbox", "TCombobox", "Text"}
+
+    def _canvas_undo(self) -> None:
+        if self.focus_is_text():
+            return
+        if getattr(self, "editor", None):
+            self.editor.undo()
+            return
+        self.undo_focus()
+
+    def _canvas_redo(self) -> None:
+        if getattr(self, "editor", None):
+            self.editor.redo()
+
+    def frame_selection(self) -> None:
+        editor = getattr(self, "editor", None)
+        if not editor or not editor.project:
+            return
+        position = editor.selection_position()
+        if position:
+            self.center_e, self.center_n = position
+            self.redraw()
+
+    def on_grid_changed(self) -> None:
+        editor = getattr(self, "editor", None)
+        if editor and editor.project:
+            editor.project["grid"]["type"] = self.grid_type.get()
+            try:
+                editor.project["grid"]["cellSizeM"] = float(self.cell_size.get())
+            except (tk.TclError, ValueError):
+                pass
+            editor.schedule_save()
+        self.redraw()
+
+    def sync_grid_from_project(self, project: dict) -> None:
+        grid = project.get("grid") or {}
+        self.grid_type.set(grid.get("type") or "hex")
+        self.cell_size.set(float(grid.get("cellSizeM") or DEFAULT_CELL_SIZE_M))
+        self.redraw()
+
     def on_press(self, event) -> None:
+        self.canvas.focus_set()
+        if event.num == 2 or self._space_down:
+            self.drag_start = (event.x, event.y, self.center_e, self.center_n)
+            self.panning = True
+            return
         if event.num == 1 and self.focus_mode.get():
             self.focus_drag = (event.x, event.y, event.x, event.y)
             return
         if getattr(self, "editor", None) and self.editor.begin_bend_drag(event.x, event.y):
-            self.drag_start = None
+            self.drag_start = (event.x, event.y, self.center_e, self.center_n)
+            self.panning = False
             return
         self.drag_start = (event.x, event.y, self.center_e, self.center_n)
         self.panning = False
@@ -589,12 +655,17 @@ class MapperApp:
             self.focus_drag = (self.focus_drag[0], self.focus_drag[1], event.x, event.y)
             self.schedule_redraw()
             return
-        if getattr(self, "editor", None) and self.editor.drag_bend(event.x, event.y):
-            return
         if not self.drag_start:
             return
         dx = event.x - self.drag_start[0]
         dy = event.y - self.drag_start[1]
+        if getattr(self, "editor", None) and self.editor.object_drag_pending():
+            if abs(dx) < 4 and abs(dy) < 4:
+                return
+            if self.editor.drag_bend(event.x, event.y):
+                return
+        elif getattr(self, "editor", None) and self.editor.drag_bend(event.x, event.y):
+            return
         if abs(dx) > 2 or abs(dy) > 2:
             self.panning = True
         self.center_e = self.drag_start[2] - dx * self.metres_per_pixel
@@ -717,14 +788,22 @@ class MapperApp:
         self.update_status(easting, northing)
 
     def update_status(self, easting: float | None = None, northing: float | None = None) -> None:
-        cell = float(self.cell_size.get() or DEFAULT_CELL_SIZE_M)
+        project = getattr(getattr(self, "editor", None), "project", None)
+        if project:
+            from app.project import cell_id_at, cell_size as project_cell_size
+
+            cell = project_cell_size(project)
+        else:
+            cell = float(self.cell_size.get() or DEFAULT_CELL_SIZE_M)
         self.cell_label.config(text=format_metres_feet(cell))
         parts = []
         if easting is not None and northing is not None:
             lat, lon = utm_to_latlon(easting, northing)
             parts.append(f"E {easting:.1f}  N {northing:.1f}")
             parts.append(f"{lat:.6f}, {lon:.6f}  NAD83(CSRS)")
-            if self.grid_type.get() == "hex":
+            if project:
+                parts.append(cell_id_at(project, easting, northing))
+            elif self.grid_type.get() == "hex":
                 q, r = point_to_hex(easting, northing, cell)
                 parts.append(f"hex:{q},{r}")
             else:
@@ -822,16 +901,24 @@ class MapperApp:
                 self.canvas.create_image(x, y, image=photo, anchor=tk.NW)
 
     def _draw_grid(self) -> None:
-        cell = float(self.cell_size.get() or DEFAULT_CELL_SIZE_M)
+        project = getattr(getattr(self, "editor", None), "project", None)
+        if project:
+            cell = float(project["grid"]["cellSizeM"])
+            grid_type = project["grid"].get("type") or "hex"
+            origin_e = float(project["grid"]["originE"])
+            origin_n = float(project["grid"]["originN"])
+        else:
+            cell = float(self.cell_size.get() or DEFAULT_CELL_SIZE_M)
+            grid_type = self.grid_type.get()
+            origin_e = self.pyramid.origin_e if self.pyramid else ORIGIN_E
+            origin_n = self.pyramid.origin_n if self.pyramid else ORIGIN_N
         if cell / self.metres_per_pixel < 8:
             return
         width = self.canvas.winfo_width()
         height = self.canvas.winfo_height()
         west, north = self.screen_to_world(0, 0)
         east, south = self.screen_to_world(width, height)
-        origin_e = self.pyramid.origin_e if self.pyramid else ORIGIN_E
-        origin_n = self.pyramid.origin_n if self.pyramid else ORIGIN_N
-        if self.grid_type.get() == "hex":
+        if grid_type == "hex":
             q0, r0 = point_to_hex(west, north, cell, origin_e, origin_n)
             q1, r1 = point_to_hex(east, south, cell, origin_e, origin_n)
             for r in range(min(r0, r1) - 2, max(r0, r1) + 3):

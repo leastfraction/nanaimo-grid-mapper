@@ -165,6 +165,15 @@ E 430066.0  N 5447308.7 | 49.174600, -123.959500
 Cell hex | Scale 100 m / 328 ft | Place room | Saved
 ```
 
+- Keyboard commands for zoom, contours, delete and undo apply to the map canvas. Text fields keep their own typing, Backspace and undo. Clicking the map gives the canvas focus.
+- The inspector edits the selected view by its stable view ID. Valid field edits commit on Enter, leaving the field, changing selection, Save, export and close. Escape restores the field. The save state reads Editing, Saving…, Saved or Save failed.
+- Delete actions are explicit: Unassign view, Remove photo from project, Delete path, and Delete room. Deleting a room asks first and shows the view and path counts. Finishing a path selects that path alone.
+- New project refuses to overwrite an existing `world.project.json` without opening it or choosing another folder. File → Exit and the window close button use the same save check.
+- Drawing, snapping, filler, Info, the status bar and export all use the project grid. Changing grid type or cell size keeps room positions in metres.
+- Info converts or restores a named room. Connections stay in the project and are left out of the exported paths and exits while the room is inactive.
+- Middle-drag and Space-drag pan before any object hit test. A left click selects. Dragging a room or bend starts only after a small movement.
+- While assigning a photo, a room under the pointer takes the click ahead of a photo marker. In Select, overlapping objects open a chooser. Paths are drawn under room markers.
+
 - Map canvas: only visible tiles are loaded, with a bounded memory cache. The grid is hidden when cells become too small to read. Layer toggles cover orthophotos, grid, rooms, photo markers, paths, headings and, later, contours.
 - Room panel: searchable tree grouped by area, plus an Unassigned tab for media without a room. Photos outside the imagery are flagged there or in a problems list.
 - Inspector: edits the selected room, cell, path or photo, including the room's fast-travel mode. Several selected rooms can receive the same area or fast-travel setting at once.

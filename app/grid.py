@@ -114,6 +114,16 @@ def square_id(col: int, row: int) -> str:
     return f"sq:{col},{row}"
 
 
+def square_centre(
+    col: int,
+    row: int,
+    cell_size_m: float = DEFAULT_CELL_SIZE_M,
+    origin_e: float = ORIGIN_E,
+    origin_n: float = ORIGIN_N,
+) -> tuple[float, float]:
+    return origin_e + (col + 0.5) * cell_size_m, origin_n + (row + 0.5) * cell_size_m
+
+
 def square_corners(
     col: int,
     row: int,
