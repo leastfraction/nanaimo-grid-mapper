@@ -140,6 +140,10 @@ Show both UTM and latitude/longitude in the status bar and inspector. Grid north
 
 ## Window layout
 
+The working window keeps the map first. A top toolbar holds Select, Place room, Draw path, Measure, Info, Fit rooms, Fit imagery and Layers. The right sidebar is about 320 px, resizable, and can be hidden. Its upper half is a notebook of Rooms, Unassigned and Paths. Its lower half edits the current selection. A collapsible view strip sits under the map. The bottom bar shows the next action, the save state and the issue count. Focus rectangles live under Tools → Prepare tiles.
+
+
+
 ```
 File  Edit  View  Layers  Export  Help
 [Select] [Pan] [Place room] [Assign photo] [Draw path] [Measure]

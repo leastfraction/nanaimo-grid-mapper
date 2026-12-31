@@ -70,6 +70,52 @@ FILLER_COLOUR = "#8a99a8"
 AUTOSAVE_MS = 800
 
 
+class TreeList:
+    """Listbox-shaped wrapper around a Treeview with name and count columns."""
+
+    def __init__(self, parent):
+        self.tree = ttk.Treeview(parent, columns=("name", "count"), show="headings", selectmode="browse", height=8)
+        self.tree.heading("name", text="Name")
+        self.tree.heading("count", text="Count")
+        self.tree.column("name", width=180)
+        self.tree.column("count", width=70)
+        self._rows = []
+
+    def pack(self, **kwargs):
+        self.tree.pack(**kwargs)
+
+    def bind(self, sequence, callback):
+        self.tree.bind(sequence, callback)
+
+    def delete(self, _start, _end=None):
+        self.tree.delete(*self.tree.get_children())
+        self._rows = []
+
+    def insert(self, _index, text):
+        parts = str(text).split("  ", 1)
+        name = parts[1] if len(parts) > 1 else parts[0]
+        count = parts[0]
+        iid = str(len(self._rows))
+        self._rows.append(text)
+        self.tree.insert("", tk.END, iid=iid, values=(name, count))
+
+    def curselection(self):
+        return tuple(int(iid) for iid in self.tree.selection())
+
+    def selection_clear(self, _start, _end=None):
+        self.tree.selection_remove(*self.tree.selection())
+
+    def selection_set(self, index):
+        if index == tk.END:
+            index = len(self._rows) - 1
+        if 0 <= int(index) < len(self._rows):
+            self.tree.selection_set(str(int(index)))
+
+    def see(self, index):
+        if 0 <= int(index) < len(self._rows):
+            self.tree.see(str(int(index)))
+
+
 class ProjectEditor:
     def __init__(self, app):
         self.app = app
@@ -114,101 +160,50 @@ class ProjectEditor:
         self._enable_drop()
 
     def _build_panel(self) -> None:
-        shell = ttk.Frame(self.app.root, width=292)
-        shell.pack(side=tk.LEFT, fill=tk.Y, before=self.app.canvas)
-        shell.pack_propagate(False)
-        scroll = ttk.Scrollbar(shell, orient=tk.VERTICAL)
-        scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        holder = tk.Canvas(shell, width=274, highlightthickness=0, yscrollcommand=scroll.set)
-        holder.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scroll.config(command=holder.yview)
-        panel = ttk.Frame(holder, padding=6)
-        window = holder.create_window((0, 0), window=panel, anchor=tk.NW)
-
-        def _sync_scroll(_event=None) -> None:
-            holder.configure(scrollregion=holder.bbox("all"))
-            holder.itemconfigure(window, width=holder.winfo_width())
-
-        panel.bind("<Configure>", _sync_scroll)
-        holder.bind("<Configure>", _sync_scroll)
-
-        def _wheel(event) -> None:
-            holder.yview_scroll(-1 if event.delta > 0 else 1, "units")
-
-        holder.bind("<MouseWheel>", _wheel)
-        panel.bind("<MouseWheel>", _wheel)
-        holder.bind("<Button-4>", lambda _e: holder.yview_scroll(-1, "units"))
-        holder.bind("<Button-5>", lambda _e: holder.yview_scroll(1, "units"))
-        self._panel_canvas = holder
-        tools = ttk.Frame(panel)
-        tools.pack(fill=tk.X)
+        toolbar = ttk.Frame(self.app.root, padding=2)
+        toolbar.pack(side=tk.TOP, fill=tk.X, before=self.app.panes)
         for value, label in (
-            ("pan", "Pan"),
+            ("pan", "Select"),
             ("place", "Place room"),
-            ("assign", "Assign photo"),
-            ("convert", "Convert cell"),
             ("path", "Draw path"),
             ("measure", "Measure"),
             ("info", "Info"),
+            ("assign", "Assign photo"),
         ):
-            ttk.Radiobutton(tools, text=label, variable=self.tool, value=value).pack(anchor=tk.W)
-        ttk.Checkbutton(panel, text="Copy photos into project", variable=self.copy_photos).pack(anchor=tk.W, pady=(6, 0))
-        ttk.Checkbutton(panel, text="Snap new rooms to cell centre", variable=self.snap_cells).pack(anchor=tk.W)
-        ttk.Checkbutton(panel, text="Photo filename labels", variable=self.show_labels, command=self.app.redraw).pack(anchor=tk.W)
-        ttk.Checkbutton(panel, text="Two-way path", variable=self.path_two_way).pack(anchor=tk.W)
-        ttk.Checkbutton(panel, text="Chain paths", variable=self.chain_paths).pack(anchor=tk.W)
-        path_row = ttk.Frame(panel)
-        path_row.pack(fill=tk.X)
-        ttk.Label(path_row, text="Path type").pack(side=tk.LEFT)
-        ttk.Combobox(path_row, textvariable=self.path_type, values=PATH_TYPES, width=10).pack(side=tk.LEFT, padx=4)
-        self.path_list = tk.Listbox(panel, exportselection=False, height=3)
-        self.path_list.pack(fill=tk.X, pady=4)
-        self.path_list.bind("<<ListboxSelect>>", self.on_path_select)
-        self.path_status = ttk.Label(panel, text="", wraplength=250)
-        self.path_status.pack(anchor=tk.W)
-        info = ttk.LabelFrame(panel, text="Cell info", padding=4)
-        info.pack(fill=tk.X, pady=(4, 0))
-        self.info_text = tk.Text(info, height=8, wrap=tk.WORD, width=28)
-        self.info_text.pack(fill=tk.X)
-        self.info_text.config(state=tk.DISABLED)
-        self.info_rooms = tk.Listbox(info, exportselection=False, height=2)
-        self.info_rooms.pack(fill=tk.X, pady=(2, 0))
-        self.info_paths = tk.Listbox(info, exportselection=False, height=3)
-        self.info_paths.pack(fill=tk.X, pady=(2, 0))
-        self.info_photos = tk.Listbox(info, exportselection=False, height=2)
-        self.info_photos.pack(fill=tk.X, pady=(2, 0))
-        self.info_rooms.bind("<<ListboxSelect>>", self.on_info_room)
-        self.info_paths.bind("<<ListboxSelect>>", self.on_info_path)
-        self.info_photos.bind("<<ListboxSelect>>", self.on_info_photo)
-        self.info_convert = ttk.Frame(info)
-        self.info_convert.pack(fill=tk.X)
-        self._info_room_ids = []
-        self._info_path_ids = []
-        self._info_photo_ids = []
+            ttk.Radiobutton(toolbar, text=label, variable=self.tool, value=value).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="Import photos…", command=self.import_dialog).pack(side=tk.LEFT, padx=6)
+        ttk.Button(toolbar, text="Finish open", command=self.finish_open_path).pack(side=tk.LEFT)
+        ttk.Button(toolbar, text="Undo point", command=self.undo_draft_node).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="Cancel", command=self.cancel_draft).pack(side=tk.LEFT)
 
-        inspector = ttk.LabelFrame(panel, text="Inspector", padding=4)
-        inspector.pack(fill=tk.X, pady=(4, 0))
-
+        panel = ttk.Frame(self.app.sidebar, padding=6)
+        panel.pack(fill=tk.BOTH, expand=True)
         notebook = ttk.Notebook(panel)
         self.notebook = notebook
-        notebook.pack(fill=tk.BOTH, expand=True, pady=6)
+        notebook.pack(fill=tk.BOTH, expand=True)
         rooms_tab = ttk.Frame(notebook)
         unassigned_tab = ttk.Frame(notebook)
+        paths_tab = ttk.Frame(notebook)
         notebook.add(rooms_tab, text="Rooms")
         notebook.add(unassigned_tab, text="Unassigned")
-        self.room_list = tk.Listbox(rooms_tab, exportselection=False, height=6)
+        notebook.add(paths_tab, text="Paths")
+        self.room_list = TreeList(rooms_tab)
         self.room_list.pack(fill=tk.BOTH, expand=True)
         self.room_list.bind("<<ListboxSelect>>", self.on_room_select)
-        ttk.Button(rooms_tab, text="Fast-travel-only room", command=self.add_fast_travel_room).pack(fill=tk.X, pady=2)
-        ttk.Button(rooms_tab, text="Add area…", command=self.add_area).pack(fill=tk.X, pady=2)
-        self.unassigned_list = tk.Listbox(unassigned_tab, exportselection=False, height=6)
+        self.unassigned_list = TreeList(unassigned_tab)
         self.unassigned_list.pack(fill=tk.BOTH, expand=True)
         self.unassigned_list.bind("<<ListboxSelect>>", self.on_unassigned_select)
+        self.path_list = TreeList(paths_tab)
+        self.path_list.pack(fill=tk.BOTH, expand=True)
+        self.path_list.bind("<<ListboxSelect>>", self.on_path_select)
 
+        inspector = ttk.LabelFrame(panel, text="Selection", padding=4)
+        inspector.pack(fill=tk.X, pady=(6, 0))
         self.name_var = tk.StringVar()
         self.area_var = tk.StringVar()
         self.fast_var = tk.StringVar(value="unlock_on_visit")
         self.heading_var = tk.StringVar()
+        self.elevation_var = tk.StringVar()
         ttk.Label(inspector, text="Name").pack(anchor=tk.W)
         ttk.Entry(inspector, textvariable=self.name_var).pack(fill=tk.X)
         ttk.Label(inspector, text="Area").pack(anchor=tk.W)
@@ -218,48 +213,72 @@ class ProjectEditor:
         ttk.Combobox(inspector, textvariable=self.fast_var, values=FAST_TRAVEL_MODES, state="readonly").pack(fill=tk.X)
         ttk.Label(inspector, text="View heading (degrees)").pack(anchor=tk.W)
         ttk.Entry(inspector, textvariable=self.heading_var).pack(fill=tk.X)
-        self.elevation_var = tk.StringVar()
         ttk.Label(inspector, text="Elevation override (m)").pack(anchor=tk.W)
         ttk.Entry(inspector, textvariable=self.elevation_var).pack(fill=tk.X)
         ttk.Label(inspector, text="Exit label").pack(anchor=tk.W)
         ttk.Entry(inspector, textvariable=self.exit_label_var).pack(fill=tk.X)
         ttk.Label(inspector, text="Return label").pack(anchor=tk.W)
         ttk.Entry(inspector, textvariable=self.return_label_var).pack(fill=tk.X)
-        ttk.Button(inspector, text="Apply", command=self.apply_inspector).pack(fill=tk.X, pady=3)
-        ttk.Button(inspector, text="Reverse path", command=self.reverse_selected_path).pack(fill=tk.X, pady=2)
-        ttk.Button(inspector, text="Detach start", command=lambda: self.detach_selected_end("from")).pack(fill=tk.X, pady=1)
-        ttk.Button(inspector, text="Detach end", command=lambda: self.detach_selected_end("to")).pack(fill=tk.X, pady=1)
+        ttk.Checkbutton(inspector, text="Two-way path", variable=self.path_two_way).pack(anchor=tk.W)
+        ttk.Checkbutton(inspector, text="Chain paths", variable=self.chain_paths).pack(anchor=tk.W)
         ttk.Button(inspector, text="Set as starting room", command=self.make_start_room).pack(fill=tk.X, pady=2)
         ttk.Button(inspector, text="Unassign view", command=self.unassign_view).pack(fill=tk.X, pady=1)
-        ttk.Button(inspector, text="Remove photo from project", command=self.remove_photo).pack(fill=tk.X, pady=1)
         ttk.Button(inspector, text="Delete path", command=self.delete_path).pack(fill=tk.X, pady=1)
         ttk.Button(inspector, text="Delete room", command=self.delete_room).pack(fill=tk.X, pady=1)
-        self.field_error = ttk.Label(inspector, text="", wraplength=240)
+        self.field_error = ttk.Label(inspector, text="", wraplength=280)
         self.field_error.pack(anchor=tk.W)
         self.start_label = ttk.Label(inspector, text="Starting room: none")
-        self.start_label.pack(anchor=tk.W, pady=(4, 0))
+        self.start_label.pack(anchor=tk.W)
+        self.path_status = ttk.Label(inspector, text="", wraplength=280)
+        self.path_status.pack(anchor=tk.W)
 
-        self.thumb_label = ttk.Label(panel, text="No photo selected")
-        self.thumb_label.pack(anchor=tk.W, pady=4)
-        self.views_list = tk.Listbox(panel, exportselection=False, height=4)
-        self.views_list.pack(fill=tk.X)
-        self.views_list.bind("<<ListboxSelect>>", self.on_view_select)
-        self.save_label = ttk.Label(self.app.root, text="No project")
-        self.save_label.pack(side=tk.BOTTOM, anchor=tk.W, padx=8)
-        ttk.Button(panel, text="Validate", command=self.run_validation).pack(fill=tk.X, pady=(6, 0))
-        self.validation_list = tk.Listbox(panel, exportselection=False, height=6)
+        info = ttk.LabelFrame(panel, text="Cell info", padding=4)
+        info.pack(fill=tk.X, pady=(4, 0))
+        self.info_text = tk.Text(info, height=4, wrap=tk.WORD, width=28)
+        self.info_text.pack(fill=tk.X)
+        self.info_text.config(state=tk.DISABLED)
+        self.info_rooms = tk.Listbox(info, exportselection=False, height=2)
+        self.info_rooms.pack(fill=tk.X)
+        self.info_paths = tk.Listbox(info, exportselection=False, height=2)
+        self.info_paths.pack(fill=tk.X)
+        self.info_photos = tk.Listbox(info, exportselection=False, height=2)
+        self.info_photos.pack(fill=tk.X)
+        self.info_rooms.bind("<<ListboxSelect>>", self.on_info_room)
+        self.info_paths.bind("<<ListboxSelect>>", self.on_info_path)
+        self.info_photos.bind("<<ListboxSelect>>", self.on_info_photo)
+        self.info_convert = ttk.Frame(info)
+        self.info_convert.pack(fill=tk.X)
+        self._info_room_ids = []
+        self._info_path_ids = []
+        self._info_photo_ids = []
+        self.validation_list = tk.Listbox(panel, exportselection=False, height=3)
         self.validation_list.pack(fill=tk.X, pady=2)
         self.validation_list.bind("<<ListboxSelect>>", self.on_validation_select)
         self._validation_issues = []
 
-        def _bind_wheel(widget) -> None:
-            widget.bind("<MouseWheel>", _wheel, add="+")
-            widget.bind("<Button-4>", lambda _e: holder.yview_scroll(-1, "units"), add="+")
-            widget.bind("<Button-5>", lambda _e: holder.yview_scroll(1, "units"), add="+")
-            for child in widget.winfo_children():
-                _bind_wheel(child)
+        strip = self.app.thumb_strip
+        self.thumb_label = ttk.Label(strip, text="No photo selected")
+        self.thumb_label.pack(side=tk.LEFT, padx=6)
+        self.views_list = tk.Listbox(strip, exportselection=False, height=3)
+        self.views_list.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.views_list.bind("<<ListboxSelect>>", self.on_view_select)
+        ttk.Button(strip, text="Unassign", command=self.unassign_view).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(strip, text="Hide views", command=self.toggle_strip).pack(side=tk.RIGHT)
 
-        _bind_wheel(panel)
+        status = ttk.Frame(self.app.root)
+        status.pack(side=tk.BOTTOM, fill=tk.X)
+        self.next_action = ttk.Label(status, text="Open a project")
+        self.next_action.pack(side=tk.LEFT, padx=8)
+        self.save_label = ttk.Label(status, text="No project")
+        self.save_label.pack(side=tk.LEFT, padx=8)
+        self.issue_label = ttk.Label(status, text="0 issues")
+        self.issue_label.pack(side=tk.LEFT, padx=8)
+
+    def toggle_strip(self) -> None:
+        if self.app.thumb_strip.winfo_ismapped():
+            self.app.thumb_strip.pack_forget()
+        else:
+            self.app.thumb_strip.pack(side=tk.BOTTOM, fill=tk.X)
 
     def _bind(self) -> None:
         file_menu = self.app.file_menu
@@ -293,7 +312,21 @@ class ProjectEditor:
 
     def on_drop(self, event) -> None:
         paths = self.app.root.tk.splitlist(event.data)
+        before = {item["id"] for item in (self.project or {}).get("media", [])}
         self.import_paths(list(paths))
+        if not self.project:
+            return
+        added = [item["id"] for item in self.project["media"] if item["id"] not in before]
+        easting, northing = self.app.screen_to_world(getattr(event, "x", 0), getattr(event, "y", 0))
+        room = self.room_near(easting, northing)
+        if room is None:
+            return
+        self.push_undo()
+        for media_id in added:
+            add_view(self.project, room, media_id)
+        self.selected_room = room["id"]
+        self.refresh()
+        self.schedule_save()
 
     def current_area(self) -> str:
         if not self.project:
@@ -1119,10 +1152,10 @@ class ProjectEditor:
         for room in self.project["rooms"]:
             cell = room_cell(self.project, room) or "no position"
             mark = "  START" if room["id"] == start else ""
-            self.room_list.insert(tk.END, f"{room['id']}  {room['name']}  {cell}{mark}")
+            self.room_list.insert(tk.END, f"{len(room.get('views') or [])}  {room['name']}{mark}")
         for media in unassigned_media(self.project):
             flag = "" if media.get("gps") or media.get("capturePosition") else "  (no GPS)"
-            self.unassigned_list.insert(tk.END, f"{media['id']}  {media.get('label')}{flag}")
+            self.unassigned_list.insert(tk.END, f"{media['id']}  {media.get('label') or media['id']}{flag}")
         self.path_list.delete(0, tk.END)
         for path in self.project.get("paths", []):
             way = "two-way" if path.get("bidirectional") else "one-way"
@@ -1161,6 +1194,12 @@ class ProjectEditor:
             self._tip_photo = None
 
     def hover(self, x: float, y: float, x_root: int, y_root: int) -> None:
+        if self.drawing_path():
+            self._path_cursor = self.app.screen_to_world(x, y)
+            room = self.room_near(*self._path_cursor)
+            if room:
+                self.path_status.config(text=f"Destination: {room['name']}")
+            self.app.schedule_redraw()
         media = self.marker_at(x, y)
         media_id = media["id"] if media else None
         if media_id == self._hover_id:
@@ -1200,6 +1239,20 @@ class ProjectEditor:
             x, y = self.app.world_to_screen(easting, northing)
             canvas.create_oval(x - 3, y - 3, x + 3, y + 3, outline=FILLER_COLOUR)
         self.draw_paths()
+        if self.selected_room:
+            room = find_room(self.project, self.selected_room)
+            if room and room.get("position"):
+                rx, ry = self.app.world_to_screen(room["position"][0], room["position"][1])
+                for path in self.project.get("paths", []):
+                    if path.get("from") != room["id"] and path.get("to") != room["id"]:
+                        continue
+                    bearing = path.get("departureBearingDeg") if path.get("from") == room["id"] else path.get("returnDepartureBearingDeg")
+                    if bearing is None:
+                        continue
+                    angle = math.radians(bearing)
+                    self.app.canvas.create_line(
+                        rx, ry, rx + 36 * math.sin(angle), ry - 36 * math.cos(angle), fill="#9ad0ff", width=2
+                    )
         start_id = self.project.get("startRoom")
         assign_mode = self.tool.get() == "assign"
         for room in self.project["rooms"]:
@@ -1676,6 +1729,13 @@ class ProjectEditor:
                 draft_start = room["position"]
         elif self.path_start_point:
             draft_start = self.path_start_point
+        cursor = getattr(self, "_path_cursor", None)
+        if draft_start is not None and cursor:
+            live = [draft_start, *self.path_bends, list(cursor)]
+            screen = [self.app.world_to_screen(point[0], point[1]) for point in live]
+            flat = [coord for point in screen for coord in point]
+            if len(flat) >= 4:
+                self.app.canvas.create_line(*flat, fill="#ffe08a", dash=(3, 2))
         if draft_start is not None:
             draft = [draft_start, *self.path_bends]
             screen = [self.app.world_to_screen(point[0], point[1]) for point in draft]
@@ -1922,6 +1982,8 @@ class ProjectEditor:
             self.validation_list.insert(tk.END, f"{issue['severity']}: {issue['message']}")
         if not self._validation_issues:
             self.validation_list.insert(tk.END, "No problems found.")
+        if getattr(self, "issue_label", None):
+            self.issue_label.config(text=f"{len(self._validation_issues)} issues")
 
     def on_validation_select(self, _event=None) -> None:
         selection = self.validation_list.curselection()
