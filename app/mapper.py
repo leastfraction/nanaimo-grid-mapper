@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import queue
@@ -189,6 +190,8 @@ class MapperApp:
             self.open_tiles(tiles_folder)
         if contours_folder:
             self.open_contours(contours_folder)
+        if tiles_folder is None:
+            self.restore_session(True)
 
     def _build_ui(self) -> None:
         menubar = tk.Menu(self.root)
@@ -239,16 +242,32 @@ class MapperApp:
         self.cell_spin.bind("<FocusOut>", lambda _e: self.on_grid_changed())
         self.cell_label = ttk.Label(toolbar, text=format_metres_feet(DEFAULT_CELL_SIZE_M))
         self.cell_label.pack(side=tk.LEFT, padx=6)
-        ttk.Checkbutton(toolbar, text="Draw focus area", variable=self.focus_mode).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(toolbar, text="Fit rooms", command=self.fit_rooms).pack(side=tk.LEFT, padx=(8, 2))
+        ttk.Button(toolbar, text="Fit imagery", command=self.fit_all).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="Sidebar", command=self.toggle_sidebar).pack(side=tk.LEFT, padx=2)
 
-        body = ttk.Frame(self.root)
-        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        self.canvas = tk.Canvas(body, background=BACKGROUND, highlightthickness=0, cursor="fleur", takefocus=True)
-        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        tools_menu = tk.Menu(menubar, tearoff=0)
+        tools_menu.add_command(label="Prepare tiles…", command=self.open_prepare_tiles)
+        menubar.add_cascade(label="Tools", menu=tools_menu)
+        self.root.config(menu=menubar)
 
-        panel = ttk.Frame(body, padding=6, width=260)
-        panel.pack(side=tk.RIGHT, fill=tk.Y)
-        panel.pack_propagate(False)
+        self.panes = ttk.Panedwindow(self.root, orient=tk.HORIZONTAL)
+        self.panes.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        map_column = ttk.Frame(self.panes)
+        self.panes.add(map_column, weight=4)
+        self.canvas = tk.Canvas(map_column, background=BACKGROUND, highlightthickness=0, cursor="fleur", takefocus=True)
+        self.canvas.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.thumb_strip = ttk.Frame(map_column, height=92)
+        self.thumb_strip.pack(side=tk.BOTTOM, fill=tk.X)
+        self.sidebar = ttk.Frame(self.panes, width=320)
+        self.panes.add(self.sidebar, weight=1)
+        self.sidebar_visible = True
+
+        self._prepare = tk.Toplevel(self.root)
+        self._prepare.withdraw()
+        self._prepare.title("Prepare tiles")
+        panel = ttk.Frame(self._prepare, padding=6)
+        panel.pack(fill=tk.BOTH, expand=True)
         ttk.Label(panel, text="Focus areas").pack(anchor=tk.W)
         self.focus_list = tk.Listbox(panel, height=16, exportselection=False)
         self.focus_list.pack(fill=tk.BOTH, expand=True, pady=4)
@@ -258,6 +277,7 @@ class MapperApp:
         ttk.Button(panel, text="Delete selected", command=self.delete_selected_focus).pack(fill=tk.X, pady=2)
         ttk.Button(panel, text="Clear all…", command=self.clear_focus_rects).pack(fill=tk.X, pady=2)
         ttk.Button(panel, text="Undo", command=self.undo_focus).pack(fill=tk.X, pady=2)
+        ttk.Checkbutton(panel, text="Draw focus area", variable=self.focus_mode).pack(anchor=tk.W)
 
         self.status = ttk.Label(self.root, anchor=tk.W, padding=(8, 3))
         self.status.pack(side=tk.BOTTOM, fill=tk.X)
@@ -467,8 +487,78 @@ class MapperApp:
                 x, y = self.world_to_screen(mid[0], mid[1])
                 self.canvas.create_text(x, y, text=f"{elevation:g}", fill="#fff4cc", font=("TkDefaultFont", 8))
 
+    def session_path(self) -> str:
+        return os.environ.get("NANAIMO_MAPPER_STATE") or os.path.join(os.path.expanduser("~"), ".nanaimo-mapper.json")
+
+    def save_session(self) -> None:
+        data = {
+            "tiles": self.pyramid.folder if self.pyramid else None,
+            "contours": self.contour_folder,
+            "project": getattr(getattr(self, "editor", None), "project_path", None),
+            "centerE": self.center_e,
+            "centerN": self.center_n,
+            "metresPerPixel": self.metres_per_pixel,
+        }
+        try:
+            with open(self.session_path(), "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+        except OSError:
+            pass
+
+    def restore_session(self, open_tiles: bool) -> None:
+        try:
+            with open(self.session_path(), encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            return
+        if open_tiles and data.get("tiles") and os.path.isdir(data["tiles"]):
+            self.open_tiles(data["tiles"])
+        if data.get("contours") and os.path.isdir(data["contours"]):
+            self.open_contours(data["contours"])
+        project = data.get("project")
+        if project and os.path.isfile(project) and getattr(self, "editor", None):
+            self.editor.load_from(project)
+        if data.get("centerE") is not None:
+            self.center_e = float(data["centerE"])
+            self.center_n = float(data["centerN"])
+            self.metres_per_pixel = float(data.get("metresPerPixel") or self.metres_per_pixel)
+            self.redraw()
+
+    def open_prepare_tiles(self) -> None:
+        self._prepare.deiconify()
+        self._prepare.lift()
+
+    def toggle_sidebar(self) -> None:
+        if self.sidebar_visible:
+            self.panes.forget(self.sidebar)
+            self.sidebar_visible = False
+        else:
+            self.panes.add(self.sidebar, weight=1)
+            self.sidebar_visible = True
+
+    def fit_rooms(self) -> None:
+        editor = getattr(self, "editor", None)
+        if not editor or not editor.project:
+            return
+        points = [room["position"] for room in editor.project["rooms"] if room.get("position")]
+        if not points:
+            return
+        if self.canvas.winfo_width() < 50:
+            self.root.after(40, self.fit_rooms)
+            return
+        eastings = [point[0] for point in points]
+        northings = [point[1] for point in points]
+        self.center_e = (min(eastings) + max(eastings)) / 2.0
+        self.center_n = (min(northings) + max(northings)) / 2.0
+        span_e = max(max(eastings) - min(eastings), 40.0)
+        span_n = max(max(northings) - min(northings), 40.0)
+        self.metres_per_pixel = max(span_e / self.canvas.winfo_width(), span_n / self.canvas.winfo_height()) * 1.4
+        self.clamp_zoom()
+        self.redraw()
+
     def close_app(self) -> None:
         self._closed = True
+        self.save_session()
         if getattr(self, "editor", None):
             if self.editor._autosave_job is not None:
                 try:
@@ -505,16 +595,20 @@ class MapperApp:
         self.focus_selected = None
         self._undo.clear()
         self.refresh_focus_list()
+        self.root.update_idletasks()
         self.fit_all()
 
     def fit_all(self) -> None:
-        if not self.pyramid:
+        if self._closed or not self.pyramid:
+            return
+        if self.canvas.winfo_width() < 50 or self.canvas.winfo_height() < 50:
+            self.root.after(40, self.fit_all)
             return
         min_e, min_n, max_e, max_n = self.pyramid.extent
         self.center_e = (min_e + max_e) / 2.0
         self.center_n = (min_n + max_n) / 2.0
-        width = max(self.canvas.winfo_width(), 100)
-        height = max(self.canvas.winfo_height(), 100)
+        width = self.canvas.winfo_width()
+        height = self.canvas.winfo_height()
         self.metres_per_pixel = max((max_e - min_e) / width, (max_n - min_n) / height) * 1.05
         self.clamp_zoom()
         self.redraw()
@@ -643,6 +737,10 @@ class MapperApp:
         if event.num == 1 and self.focus_mode.get():
             self.focus_drag = (event.x, event.y, event.x, event.y)
             return
+        if getattr(self, "editor", None) and self.editor.begin_heading_drag(event.x, event.y):
+            self.drag_start = (event.x, event.y, self.center_e, self.center_n)
+            self.panning = False
+            return
         if getattr(self, "editor", None) and self.editor.begin_bend_drag(event.x, event.y):
             self.drag_start = (event.x, event.y, self.center_e, self.center_n)
             self.panning = False
@@ -659,6 +757,8 @@ class MapperApp:
             return
         dx = event.x - self.drag_start[0]
         dy = event.y - self.drag_start[1]
+        if getattr(self, "editor", None) and self.editor.drag_heading(event.x, event.y):
+            return
         if getattr(self, "editor", None) and self.editor.object_drag_pending():
             if abs(dx) < 4 and abs(dy) < 4:
                 return
@@ -673,6 +773,8 @@ class MapperApp:
         self.schedule_redraw()
 
     def on_release(self, event) -> None:
+        if getattr(self, "editor", None) and self.editor.end_heading_drag():
+            return
         if getattr(self, "editor", None) and self.editor.end_bend_drag():
             return
         if self.focus_mode.get() and self.focus_drag:

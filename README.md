@@ -177,7 +177,11 @@ python -m unittest discover -s tests -v
 
 The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, assigning photos into room views, path bearings and length, one-way and two-way paths, open and loop paths, attaching and detaching loose ends, path-node undo, the cell lookup used by Info, the export schema, renamed-copy safety, validation rules, posterize output, contour cache building, elevation interpolation, and manual elevation override. Review regressions cover typing in a name field, the selected view heading, save without Apply, the new-project overwrite guard, one project grid, and export after a room is converted to filler.
 
-Keyboard commands for zoom, delete and contours apply when the map has focus. Type normally in name and heading fields. Save commits the field you are editing. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
+Keyboard commands for zoom, delete and contours apply when the map has focus. Type normally in name and heading fields. Save commits the field you are editing.
+
+The window opens at 1280 × 800 with the map in the centre and a resizable sidebar on the right. Use Fit rooms or Fit imagery from the toolbar. Focus-area drawing is under Tools → Prepare tiles. The mapper remembers the last tile folder, project, centre and zoom.
+
+Select unassigned photos and click a room to attach them, or use Create room here when the photo has GPS. Drop photos onto a room or the view strip to add them as views. Select a thumbnail to edit its heading by dragging the wedge or typing an angle. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
 
 ```
 xvfb-run -a python -m unittest discover -s tests -v

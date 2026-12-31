@@ -10,8 +10,15 @@ from app.paths import path_points
 from app.project import find_media, find_room, resolve_media_path, unassigned_media
 
 
-def _issue(severity: str, message: str, room=None, media=None, path=None) -> dict:
-    return {"severity": severity, "message": message, "room": room, "media": media, "path": path}
+def _issue(severity: str, message: str, room=None, media=None, path=None, view=None) -> dict:
+    return {
+        "severity": severity,
+        "message": message,
+        "room": room,
+        "media": media,
+        "path": path,
+        "view": view,
+    }
 
 
 def _walk_graph(project: dict) -> dict[str, set[str]]:
@@ -84,7 +91,15 @@ def validate_project(project: dict, project_path: str | None = None, extent=None
             if view.get("media") not in media_by_id:
                 issues.append(_issue("error", f"View {view['id']} refers to a missing photo.", room=room["id"]))
             if view.get("headingDeg") is None:
-                issues.append(_issue("warning", f"View {view['id']} has no heading.", room=room["id"], media=view.get("media")))
+                issues.append(
+                    _issue(
+                        "warning",
+                        f"View {view['id']} has no heading.",
+                        room=room["id"],
+                        media=view.get("media"),
+                        view=view["id"],
+                    )
+                )
         if room.get("position") and room.get("elevationSource") != "manual" and contour_index is not None:
             from app.contours import room_elevation
 
