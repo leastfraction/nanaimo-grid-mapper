@@ -226,46 +226,68 @@ class ProjectEditor:
         self.details_label = ttk.Label(panel, text="", wraplength=280)
         self.details_label.pack(anchor=tk.W, pady=(2, 0))
         self.create_here_button = ttk.Button(panel, text="Create room here", command=self.create_room_here)
-        self.create_here_button.pack(fill=tk.X, pady=(2, 0))
 
-        inspector = ttk.LabelFrame(panel, text="Selection", padding=4)
-        inspector.pack(fill=tk.X, pady=(6, 0))
         self.name_var = tk.StringVar()
         self.area_var = tk.StringVar()
         self.fast_var = tk.StringVar(value="unlock_on_visit")
         self.heading_var = tk.StringVar()
         self.elevation_var = tk.StringVar()
-        ttk.Label(inspector, text="Name").pack(anchor=tk.W)
-        ttk.Entry(inspector, textvariable=self.name_var).pack(fill=tk.X)
-        ttk.Label(inspector, text="Area").pack(anchor=tk.W)
-        self.area_box = ttk.Combobox(inspector, textvariable=self.area_var, state="readonly")
-        self.area_box.pack(fill=tk.X)
-        ttk.Label(inspector, text="Fast travel").pack(anchor=tk.W)
-        ttk.Combobox(inspector, textvariable=self.fast_var, values=FAST_TRAVEL_MODES, state="readonly").pack(fill=tk.X)
-        ttk.Label(inspector, text="View heading (degrees)").pack(anchor=tk.W)
-        ttk.Entry(inspector, textvariable=self.heading_var).pack(fill=tk.X)
-        ttk.Label(inspector, text="Elevation override (m)").pack(anchor=tk.W)
-        ttk.Entry(inspector, textvariable=self.elevation_var).pack(fill=tk.X)
-        ttk.Label(inspector, text="Exit label").pack(anchor=tk.W)
-        ttk.Entry(inspector, textvariable=self.exit_label_var).pack(fill=tk.X)
-        ttk.Label(inspector, text="Return label").pack(anchor=tk.W)
-        ttk.Entry(inspector, textvariable=self.return_label_var).pack(fill=tk.X)
-        ttk.Checkbutton(inspector, text="Two-way path", variable=self.path_two_way).pack(anchor=tk.W)
-        ttk.Checkbutton(inspector, text="Chain paths", variable=self.chain_paths).pack(anchor=tk.W)
-        ttk.Button(inspector, text="Set as starting room", command=self.make_start_room).pack(fill=tk.X, pady=2)
-        ttk.Button(inspector, text="Unassign view", command=self.unassign_view).pack(fill=tk.X, pady=1)
-        ttk.Button(inspector, text="Delete path", command=self.delete_path).pack(fill=tk.X, pady=1)
-        ttk.Button(inspector, text="Delete room", command=self.delete_room).pack(fill=tk.X, pady=1)
-        self.field_error = ttk.Label(inspector, text="", wraplength=280)
-        self.field_error.pack(anchor=tk.W)
-        self.start_label = ttk.Label(inspector, text="Starting room: none")
-        self.start_label.pack(anchor=tk.W)
-        self.path_status = ttk.Label(inspector, text="", wraplength=280)
-        self.path_status.pack(anchor=tk.W)
+        self.context_holder = ttk.Frame(panel)
+        self.context_holder.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
+        self.context_frames = {}
 
-        info = ttk.LabelFrame(panel, text="Cell info", padding=4)
-        info.pack(fill=tk.X, pady=(4, 0))
-        self.info_text = tk.Text(info, height=4, wrap=tk.WORD, width=28)
+        empty = ttk.LabelFrame(self.context_holder, text="Selection", padding=4)
+        self.hint_label = ttk.Label(empty, text="Select a room, path, photo or cell.", wraplength=280)
+        self.hint_label.pack(anchor=tk.W)
+        self.path_status = ttk.Label(empty, text="", wraplength=280)
+        self.path_status.pack(anchor=tk.W)
+        ttk.Checkbutton(empty, text="Chain paths", variable=self.chain_paths).pack(anchor=tk.W)
+        self.context_frames["empty"] = empty
+
+        room_frame = ttk.LabelFrame(self.context_holder, text="Room", padding=4)
+        ttk.Label(room_frame, text="Name").pack(anchor=tk.W)
+        ttk.Entry(room_frame, textvariable=self.name_var).pack(fill=tk.X)
+        ttk.Label(room_frame, text="Area").pack(anchor=tk.W)
+        self.area_box = ttk.Combobox(room_frame, textvariable=self.area_var, state="readonly")
+        self.area_box.pack(fill=tk.X)
+        ttk.Label(room_frame, text="Travel").pack(anchor=tk.W)
+        ttk.Combobox(room_frame, textvariable=self.fast_var, values=FAST_TRAVEL_MODES, state="readonly").pack(fill=tk.X)
+        self.start_label = ttk.Label(room_frame, text="Starting room: none")
+        self.start_label.pack(anchor=tk.W, pady=(4, 0))
+        ttk.Button(room_frame, text="Set as starting room", command=self.make_start_room).pack(fill=tk.X, pady=2)
+        ttk.Button(room_frame, text="Delete room", command=self.delete_room).pack(fill=tk.X, pady=1)
+        self.context_frames["room"] = room_frame
+
+        path_frame = ttk.LabelFrame(self.context_holder, text="Path", padding=4)
+        self.path_ends_label = ttk.Label(path_frame, text="", wraplength=280)
+        self.path_ends_label.pack(anchor=tk.W)
+        ttk.Label(path_frame, text="Type").pack(anchor=tk.W)
+        ttk.Combobox(path_frame, textvariable=self.path_type, values=PATH_TYPES).pack(fill=tk.X)
+        ttk.Label(path_frame, text="Direction").pack(anchor=tk.W)
+        ttk.Checkbutton(path_frame, text="Two-way", variable=self.path_two_way).pack(anchor=tk.W)
+        ttk.Label(path_frame, text="Exit label").pack(anchor=tk.W)
+        ttk.Entry(path_frame, textvariable=self.exit_label_var).pack(fill=tk.X)
+        ttk.Label(path_frame, text="Return label").pack(anchor=tk.W)
+        ttk.Entry(path_frame, textvariable=self.return_label_var).pack(fill=tk.X)
+        ttk.Button(path_frame, text="Delete path", command=self.delete_path).pack(fill=tk.X, pady=2)
+        self.context_frames["path"] = path_frame
+
+        view_frame = ttk.LabelFrame(self.context_holder, text="View", padding=4)
+        self.view_label = ttk.Label(view_frame, text="", wraplength=280)
+        self.view_label.pack(anchor=tk.W)
+        ttk.Label(view_frame, text="Heading (degrees)").pack(anchor=tk.W)
+        ttk.Entry(view_frame, textvariable=self.heading_var).pack(fill=tk.X)
+        ttk.Button(view_frame, text="Unassign view", command=self.unassign_view).pack(fill=tk.X, pady=2)
+        self.context_frames["view"] = view_frame
+
+        photo_frame = ttk.LabelFrame(self.context_holder, text="Photo", padding=4)
+        self.photo_label = ttk.Label(photo_frame, text="", wraplength=280)
+        self.photo_label.pack(anchor=tk.W)
+        ttk.Button(photo_frame, text="Remove photo from project", command=self.remove_photo).pack(fill=tk.X, pady=2)
+        self.context_frames["photo"] = photo_frame
+
+        info = ttk.LabelFrame(self.context_holder, text="Cell info", padding=4)
+        self.info_text = tk.Text(info, height=6, wrap=tk.WORD, width=28)
         self.info_text.pack(fill=tk.X)
         self.info_text.config(state=tk.DISABLED)
         self.info_rooms = tk.Listbox(info, exportselection=False, height=2)
@@ -279,13 +301,17 @@ class ProjectEditor:
         self.info_photos.bind("<<ListboxSelect>>", self.on_info_photo)
         self.info_convert = ttk.Frame(info)
         self.info_convert.pack(fill=tk.X)
+        self.context_frames["info"] = info
         self._info_room_ids = []
         self._info_path_ids = []
         self._info_photo_ids = []
+
+        self.field_error = ttk.Label(panel, text="", wraplength=280)
+        self.field_error.pack(anchor=tk.W)
         self.validation_list = tk.Listbox(panel, exportselection=False, height=3)
-        self.validation_list.pack(fill=tk.X, pady=2)
         self.validation_list.bind("<<ListboxSelect>>", self.on_validation_select)
         self._validation_issues = []
+        self.show_context("empty")
 
         strip = self.app.thumb_strip
         self.thumb_label = ttk.Label(strip, text="No photo selected")
@@ -307,6 +333,17 @@ class ProjectEditor:
         self.issue_label = ttk.Label(status, text="0 issues")
         self.issue_label.pack(side=tk.LEFT, padx=8)
         self.issue_label.bind("<Button-1>", lambda _e: self.show_validation_results())
+
+    def show_context(self, kind: str) -> None:
+        for frame in self.context_frames.values():
+            frame.pack_forget()
+        frame = self.context_frames.get(kind) or self.context_frames["empty"]
+        frame.pack(fill=tk.BOTH, expand=True)
+        if kind == "photo":
+            self.create_here_button.pack(fill=tk.X, pady=(2, 0))
+        else:
+            self.create_here_button.pack_forget()
+        self.context_kind = kind
 
     def toggle_strip(self) -> None:
         if self.app.thumb_strip.winfo_ismapped():
@@ -623,6 +660,13 @@ class ProjectEditor:
         self.show_thumb(media)
         self.update_compass()
         self.show_details()
+        if room:
+            self.view_label.config(text=f"{room['name']}  ·  {self.selected_view_id}")
+            self.show_context("view")
+        else:
+            gps = "GPS" if media.get("gps") or media.get("capturePosition") else "No GPS"
+            self.photo_label.config(text=f"{media.get('label') or media['id']}\n{gps}")
+            self.show_context("photo")
         position = media_position(media)
         if centre and position:
             self.app.center_e, self.app.center_n = position
@@ -679,6 +723,8 @@ class ProjectEditor:
         if self.tool.get() == "info":
             self.show_cell_info(easting, northing)
             return True
+        if not self.selected_room and not self.selected_path and not self.selected_media:
+            self.show_context("empty")
         if self.tool.get() == "measure":
             self.measure_points.append([easting, northing])
             self.refresh_measure()
@@ -874,6 +920,8 @@ class ProjectEditor:
             self.show_thumb(media)
             self.update_compass()
             self.show_details()
+            self.view_label.config(text=f"{room['name']}  ·  {view['id']}")
+            self.show_context("view")
             self.app.redraw()
 
     def fill_inspector(self, room: dict) -> None:
@@ -905,6 +953,18 @@ class ProjectEditor:
             return True
         if self.active_kind == "path" and self.selected_path:
             return self._commit_path_fields()
+        if self.selected_view_id and self.selected_room:
+            room = find_room(self.project, self.selected_room)
+            room_dirty = room is not None and self.name_var.get().strip() != (room.get("name") or "")
+            if room_dirty:
+                self.push_undo()
+            if not self._commit_view_heading(record=not room_dirty):
+                if room_dirty:
+                    self._undo.pop()
+                return False
+            if not room_dirty:
+                return True
+            self._undo_open = True
         if not self.selected_room:
             return True
         room = find_room(self.project, self.selected_room)
@@ -914,14 +974,8 @@ class ProjectEditor:
         if not name:
             self.field_error.config(text="Enter a room name.")
             return False
-        heading_text = self.heading_var.get().strip()
+        heading_text = ""
         heading = None
-        if heading_text:
-            try:
-                heading = float(heading_text)
-            except ValueError:
-                self.field_error.config(text="Heading must be a number of degrees.")
-                return False
         elevation_text = self.elevation_var.get().strip()
         elevation = None
         if elevation_text:
@@ -935,12 +989,14 @@ class ProjectEditor:
             name != (room.get("name") or "")
             or self.fast_var.get() != (room.get("fast_travel") or "none")
             or elevation_text != self._field_snapshot.get("elevation", "")
-            or heading_text != self._field_snapshot.get("heading", "")
             or self.area_var.get() != self._field_snapshot.get("area", "")
         )
         if not changed:
+            self._undo_open = False
             return True
-        self.push_undo()
+        if not getattr(self, "_undo_open", False):
+            self.push_undo()
+        self._undo_open = False
         room["name"] = name
         for area in self.project["areas"]:
             if area["name"] == self.area_var.get() or area["id"] == self.area_var.get():
@@ -958,9 +1014,32 @@ class ProjectEditor:
         else:
             room["elevationM"] = elevation
             room["elevationSource"] = "manual"
+        self._remember_fields()
+        self.update_compass()
+        self.schedule_save()
+        return True
+
+    def _commit_view_heading(self, record: bool = True) -> bool:
+        room = find_room(self.project, self.selected_room)
         view = self.selected_view(room)
-        if view is not None:
-            set_view_heading(view, heading)
+        if view is None:
+            return True
+        heading_text = self.heading_var.get().strip()
+        heading = None
+        if heading_text:
+            try:
+                heading = float(heading_text)
+            except ValueError:
+                self.field_error.config(text="Heading must be a number of degrees.")
+                return False
+        current = "" if view.get("headingDeg") is None else str(view.get("headingDeg"))
+        if heading_text == current or (heading is not None and view.get("headingDeg") == heading):
+            self.field_error.config(text="")
+            return True
+        self.field_error.config(text="")
+        if record:
+            self.push_undo()
+        set_view_heading(view, heading)
         self._remember_fields()
         self.update_compass()
         self.schedule_save()
@@ -1179,6 +1258,7 @@ class ProjectEditor:
         self.selected_path = None
         self.active_kind = None
         self.refresh()
+        self.show_context("empty")
         self.schedule_save()
 
     def delete_room(self) -> None:
@@ -1200,6 +1280,7 @@ class ProjectEditor:
         self.selected_path = None
         self.active_kind = None
         self.refresh()
+        self.show_context("empty")
         self.schedule_save()
 
     def remove_selected(self) -> None:
@@ -1287,6 +1368,15 @@ class ProjectEditor:
             self.refresh_views(room)
         elif self.selected_path:
             self.fill_path_inspector()
+            self.show_context("path")
+        elif self.selected_media:
+            self.show_context("view" if self.selected_view_id else "photo")
+        elif self.tool.get() == "info" and self.info_cell is not None:
+            self.show_context("info")
+        else:
+            self.show_context("empty")
+        if room:
+            self.show_context("view" if self.selected_view_id else "room")
         self.rebuild_path_index()
         if self.info_cell is not None:
             self.fill_cell_info(self.info_cell)
@@ -1446,6 +1536,9 @@ class ProjectEditor:
         self.refresh_views(room)
         self.restore_list_highlight()
         self.show_details()
+        start = "starting room" if self.project.get("startRoom") == room["id"] else "not the starting room"
+        self.start_label.config(text=start)
+        self.show_context("room")
         self.app.redraw()
 
     def select_path(self, path_id: str) -> None:
@@ -1459,6 +1552,7 @@ class ProjectEditor:
         self.fill_path_inspector()
         self.restore_list_highlight()
         self.show_details()
+        self.show_context("path")
         self.app.redraw()
 
     def on_path_select(self, _event=None) -> None:
@@ -1475,6 +1569,12 @@ class ProjectEditor:
         self.path_two_way.set(bool(path.get("bidirectional")))
         self.exit_label_var.set(path.get("exitLabel") or "")
         self.return_label_var.set(path.get("returnLabel") or "")
+        start = find_room(self.project, path.get("from")) if path.get("from") else None
+        end = find_room(self.project, path.get("to")) if path.get("to") else None
+        start_name = start["name"] if start else "open"
+        end_name = end["name"] if end else "open"
+        direction = "two-way" if path.get("bidirectional") else "one-way"
+        self.path_ends_label.config(text=f"{start_name} → {end_name}  ·  {direction}")
         length = path.get("lengthM")
         depart = path.get("departureBearingDeg")
         arrive = path.get("arrivalBearingDeg")
@@ -1945,9 +2045,11 @@ class ProjectEditor:
         return hex_centre(cell[0], cell[1], size, grid["originE"], grid["originN"])
 
     def show_cell_info(self, easting: float, northing: float) -> None:
+        self.commit_fields()
         self.info_cell = cell_of_point(self.project, easting, northing, self.grid_kind())
         self.rebuild_path_index()
         self.fill_cell_info(self.info_cell)
+        self.show_context("info")
         self.app.redraw()
 
     def fill_cell_info(self, cell: tuple) -> None:
@@ -2131,6 +2233,7 @@ class ProjectEditor:
 
     def show_validation_results(self) -> None:
         self.run_validation()
+        self.validation_list.pack(fill=tk.X, pady=2)
         self.validation_list.focus_set()
         if self._validation_issues:
             self.validation_list.selection_clear(0, tk.END)

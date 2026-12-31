@@ -182,6 +182,7 @@ Cell hex | Scale 100 m / 328 ft | Place room | Saved
 - Selecting a view draws its heading wedge with the room's outgoing path bearings. Drag the wedge or type an angle. The original EXIF heading and the view ID stay unchanged. The compass direction is shown beside the active thumbnail.
 - Sidebar lists show the name first and the count second. The selected item stays highlighted on the map and in the list. Double-click or F frames it. IDs appear in the details line.
 - A missing-heading validation issue opens that view. A blocked export opens the validation results.
+- The lower sidebar swaps a small frame for the current target. A room shows name, area, travel and start status. A path shows named ends, type, direction and labels. A view shows its heading. A photo shows its own details. Info shows the cell contents. Nothing selected shows a short hint.
 
 - Map canvas: only visible tiles are loaded, with a bounded memory cache. The grid is hidden when cells become too small to read. Layer toggles cover orthophotos, grid, rooms, photo markers, paths, headings and, later, contours.
 - Room panel: searchable tree grouped by area, plus an Unassigned tab for media without a room. Photos outside the imagery are flagged there or in a problems list.
