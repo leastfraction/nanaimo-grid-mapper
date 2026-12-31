@@ -179,7 +179,9 @@ The tests build a small synthetic orthophoto set, run the tiler, and check tile 
 
 Keyboard commands for zoom, delete and contours apply when the map has focus. Type normally in name and heading fields. Save commits the field you are editing.
 
-The window opens at 1280 × 800 with the map in the centre and a resizable sidebar on the right. Use Fit rooms or Fit imagery from the toolbar. Focus-area drawing is under Tools → Prepare tiles. The mapper remembers the last tile folder, project, centre and zoom. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
+The window opens at 1280 × 800 with the map in the centre and a resizable sidebar on the right. Use Fit rooms or Fit imagery from the toolbar. Focus-area drawing is under Tools → Prepare tiles. The mapper remembers the last tile folder, project, centre and zoom.
+
+Select unassigned photos and click a room to attach them, or use Create room here when the photo has GPS. Drop photos onto a room or the view strip to add them as views. Select a thumbnail to edit its heading by dragging the wedge or typing an angle. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
 
 ```
 xvfb-run -a python -m unittest discover -s tests -v

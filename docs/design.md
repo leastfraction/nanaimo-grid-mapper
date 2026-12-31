@@ -177,6 +177,11 @@ Cell hex | Scale 100 m / 328 ft | Place room | Saved
 - Info converts or restores a named room. Connections stay in the project and are left out of the exported paths and exits while the room is inactive.
 - Middle-drag and Space-drag pan before any object hit test. A left click selects. Dragging a room or bend starts only after a small movement.
 - While assigning a photo, a room under the pointer takes the click ahead of a photo marker. In Select, overlapping objects open a chooser. Paths are drawn under room markers.
+- Photo-first assignment: select one or more unassigned photos, then click a highlighted room to attach them all, or use Create room here at the photo GPS. Photos without GPS are placed by clicking the map. After assignment the next unassigned photo is selected and the map stays still.
+- A drop onto a room or the view strip adds every photo as a view in one undo step. A drop on bare map leaves the photos unassigned.
+- Selecting a view draws its heading wedge with the room's outgoing path bearings. Drag the wedge or type an angle. The original EXIF heading and the view ID stay unchanged. The compass direction is shown beside the active thumbnail.
+- Sidebar lists show the name first and the count second. The selected item stays highlighted on the map and in the list. Double-click or F frames it. IDs appear in the details line.
+- A missing-heading validation issue opens that view. A blocked export opens the validation results.
 
 - Map canvas: only visible tiles are loaded, with a bounded memory cache. The grid is hidden when cells become too small to read. Layer toggles cover orthophotos, grid, rooms, photo markers, paths, headings and, later, contours.
 - Room panel: searchable tree grouped by area, plus an Unassigned tab for media without a room. Photos outside the imagery are flagged there or in a problems list.

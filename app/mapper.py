@@ -595,7 +595,8 @@ class MapperApp:
         self.focus_selected = None
         self._undo.clear()
         self.refresh_focus_list()
-        self.root.after_idle(self.fit_all)
+        self.root.update_idletasks()
+        self.fit_all()
 
     def fit_all(self) -> None:
         if self._closed or not self.pyramid:
@@ -736,6 +737,10 @@ class MapperApp:
         if event.num == 1 and self.focus_mode.get():
             self.focus_drag = (event.x, event.y, event.x, event.y)
             return
+        if getattr(self, "editor", None) and self.editor.begin_heading_drag(event.x, event.y):
+            self.drag_start = (event.x, event.y, self.center_e, self.center_n)
+            self.panning = False
+            return
         if getattr(self, "editor", None) and self.editor.begin_bend_drag(event.x, event.y):
             self.drag_start = (event.x, event.y, self.center_e, self.center_n)
             self.panning = False
@@ -752,6 +757,8 @@ class MapperApp:
             return
         dx = event.x - self.drag_start[0]
         dy = event.y - self.drag_start[1]
+        if getattr(self, "editor", None) and self.editor.drag_heading(event.x, event.y):
+            return
         if getattr(self, "editor", None) and self.editor.object_drag_pending():
             if abs(dx) < 4 and abs(dy) < 4:
                 return
@@ -766,6 +773,8 @@ class MapperApp:
         self.schedule_redraw()
 
     def on_release(self, event) -> None:
+        if getattr(self, "editor", None) and self.editor.end_heading_drag():
+            return
         if getattr(self, "editor", None) and self.editor.end_bend_drag():
             return
         if self.focus_mode.get() and self.focus_drag:

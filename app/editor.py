@@ -70,16 +70,23 @@ FILLER_COLOUR = "#8a99a8"
 AUTOSAVE_MS = 800
 
 
+def tempfile_dir() -> str:
+    import tempfile
+
+    return tempfile.gettempdir()
+
+
 class TreeList:
     """Listbox-shaped wrapper around a Treeview with name and count columns."""
 
-    def __init__(self, parent):
-        self.tree = ttk.Treeview(parent, columns=("name", "count"), show="headings", selectmode="browse", height=8)
+    def __init__(self, parent, selectmode="browse"):
+        self.tree = ttk.Treeview(parent, columns=("name", "count"), show="headings", selectmode=selectmode, height=8)
         self.tree.heading("name", text="Name")
         self.tree.heading("count", text="Count")
         self.tree.column("name", width=180)
         self.tree.column("count", width=70)
         self._rows = []
+        self._ids = []
 
     def pack(self, **kwargs):
         self.tree.pack(**kwargs)
@@ -90,14 +97,24 @@ class TreeList:
     def delete(self, _start, _end=None):
         self.tree.delete(*self.tree.get_children())
         self._rows = []
+        self._ids = []
 
     def insert(self, _index, text):
         parts = str(text).split("  ", 1)
         name = parts[1] if len(parts) > 1 else parts[0]
         count = parts[0]
+        self.insert_row(name, count, "")
+
+    def insert_row(self, name, count, item_id=""):
         iid = str(len(self._rows))
-        self._rows.append(text)
+        self._rows.append(name)
+        self._ids.append(item_id)
         self.tree.insert("", tk.END, iid=iid, values=(name, count))
+
+    def item_id(self, index):
+        if 0 <= int(index) < len(self._ids):
+            return self._ids[int(index)]
+        return ""
 
     def curselection(self):
         return tuple(int(iid) for iid in self.tree.selection())
@@ -130,6 +147,8 @@ class ProjectEditor:
         self.selected_bend = None
         self.selected_view_id = None
         self.active_kind = None
+        self.pending_media = []
+        self._heading_drag = False
         self._field_snapshot = {}
         self._drag_armed = False
         self.path_from = None
@@ -190,12 +209,24 @@ class ProjectEditor:
         self.room_list = TreeList(rooms_tab)
         self.room_list.pack(fill=tk.BOTH, expand=True)
         self.room_list.bind("<<ListboxSelect>>", self.on_room_select)
-        self.unassigned_list = TreeList(unassigned_tab)
+        self.unassigned_list = TreeList(unassigned_tab, selectmode="extended")
         self.unassigned_list.pack(fill=tk.BOTH, expand=True)
         self.unassigned_list.bind("<<ListboxSelect>>", self.on_unassigned_select)
         self.path_list = TreeList(paths_tab)
         self.path_list.pack(fill=tk.BOTH, expand=True)
         self.path_list.bind("<<ListboxSelect>>", self.on_path_select)
+        for listing, kind in (
+            (self.room_list, "room"),
+            (self.unassigned_list, "photo"),
+            (self.path_list, "path"),
+        ):
+            listing.tree.bind("<Double-Button-1>", lambda _e, target=kind: self.frame_list_item(target))
+            listing.tree.bind("<f>", lambda _e: self.app.frame_selection())
+            listing.tree.bind("<F>", lambda _e: self.app.frame_selection())
+        self.details_label = ttk.Label(panel, text="", wraplength=280)
+        self.details_label.pack(anchor=tk.W, pady=(2, 0))
+        self.create_here_button = ttk.Button(panel, text="Create room here", command=self.create_room_here)
+        self.create_here_button.pack(fill=tk.X, pady=(2, 0))
 
         inspector = ttk.LabelFrame(panel, text="Selection", padding=4)
         inspector.pack(fill=tk.X, pady=(6, 0))
@@ -259,6 +290,8 @@ class ProjectEditor:
         strip = self.app.thumb_strip
         self.thumb_label = ttk.Label(strip, text="No photo selected")
         self.thumb_label.pack(side=tk.LEFT, padx=6)
+        self.compass_label = ttk.Label(strip, text="")
+        self.compass_label.pack(side=tk.LEFT, padx=4)
         self.views_list = tk.Listbox(strip, exportselection=False, height=3)
         self.views_list.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.views_list.bind("<<ListboxSelect>>", self.on_view_select)
@@ -273,6 +306,7 @@ class ProjectEditor:
         self.save_label.pack(side=tk.LEFT, padx=8)
         self.issue_label = ttk.Label(status, text="0 issues")
         self.issue_label.pack(side=tk.LEFT, padx=8)
+        self.issue_label.bind("<Button-1>", lambda _e: self.show_validation_results())
 
     def toggle_strip(self) -> None:
         if self.app.thumb_strip.winfo_ismapped():
@@ -306,27 +340,46 @@ class ProjectEditor:
         try:
             self.app.canvas.drop_target_register("DND_Files")
             self.app.canvas.dnd_bind("<<Drop>>", self.on_drop)
+            self.app.thumb_strip.drop_target_register("DND_Files")
+            self.app.thumb_strip.dnd_bind("<<Drop>>", self.on_strip_drop)
         except Exception:
             pass
         self.app.canvas.bind("<Leave>", lambda _e: self.hide_tip(), add="+")
 
     def on_drop(self, event) -> None:
-        paths = self.app.root.tk.splitlist(event.data)
-        before = {item["id"] for item in (self.project or {}).get("media", [])}
-        self.import_paths(list(paths))
-        if not self.project:
-            return
-        added = [item["id"] for item in self.project["media"] if item["id"] not in before]
+        paths = list(self.app.root.tk.splitlist(event.data))
         easting, northing = self.app.screen_to_world(getattr(event, "x", 0), getattr(event, "y", 0))
-        room = self.room_near(easting, northing)
-        if room is None:
+        room = self.room_near(easting, northing) if self.project else None
+        self.drop_photos(paths, room)
+
+    def on_strip_drop(self, event) -> None:
+        paths = list(self.app.root.tk.splitlist(event.data))
+        room = find_room(self.project, self.selected_room) if self.project and self.selected_room else None
+        self.drop_photos(paths, room)
+
+    def drop_photos(self, paths: list[str], room) -> None:
+        if not self.project:
+            messagebox.showinfo("No project", "Create or open a project before importing photos.")
+            return
+        photos = collect_photos(paths)
+        if not photos:
             return
         self.push_undo()
-        for media_id in added:
-            add_view(self.project, room, media_id)
-        self.selected_room = room["id"]
+        added = []
+        for source in photos:
+            stored = source
+            if self.copy_photos.get() and self.project_path:
+                stored = copy_into_project(self.project_path, source)
+            added.append(add_media_from_file(self.project, source, stored)["id"])
+        if room is not None:
+            for media_id in added:
+                add_view(self.project, room, media_id)
+            self.selected_room = room["id"]
+            self.pending_media = []
         self.refresh()
         self.schedule_save()
+        if room is None:
+            self.select_next_unassigned()
 
     def current_area(self) -> str:
         if not self.project:
@@ -466,7 +519,8 @@ class ProjectEditor:
         self.save_label.config(text="Saved")
 
     def cache_dir(self) -> str:
-        return os.path.join(os.path.dirname(self.project_path), "cache", "thumbnails")
+        folder = os.path.dirname(self.project_path) if self.project_path else tempfile_dir()
+        return os.path.join(folder, "cache", "thumbnails")
 
     def import_dialog(self) -> None:
         paths = filedialog.askopenfilenames(
@@ -567,6 +621,8 @@ class ProjectEditor:
                     self.unassigned_list.see(index)
                     break
         self.show_thumb(media)
+        self.update_compass()
+        self.show_details()
         position = media_position(media)
         if centre and position:
             self.app.center_e, self.app.center_n = position
@@ -576,11 +632,16 @@ class ProjectEditor:
         if not self.project:
             return False
         easting, northing = self.app.screen_to_world(x, y)
-        if self.tool.get() == "assign":
+        if self.pending_media or self.tool.get() == "assign":
             room = self.room_near(easting, northing)
-            if room is not None:
-                self.assign_at(easting, northing)
+            if room is not None and (self.pending_media or self.selected_media):
+                self.assign_pending_to_room(room)
                 return True
+            if self.tool.get() == "assign":
+                media = self.marker_at(x, y)
+                if media is not None and media["id"] in (self.pending_media or [self.selected_media]):
+                    self.create_room_here()
+                    return True
         media = self.marker_at(x, y)
         if media is not None and self.tool.get() == "pan":
             hits = self.objects_at(x, y)
@@ -673,27 +734,74 @@ class ProjectEditor:
         self.schedule_save()
 
     def assign_at(self, easting: float, northing: float) -> None:
-        media_id = self.selected_media
-        if not media_id:
+        media_ids = list(self.pending_media) or ([self.selected_media] if self.selected_media else [])
+        if not media_ids:
             return
         room = self.room_near(easting, northing)
         self.push_undo()
-        media = find_media(self.project, media_id)
         if room is None:
+            first = find_media(self.project, media_ids[0])
             room = place_room(
                 self.project,
-                media.get("label") or "Room",
+                (first.get("label") if first else None) or "Room",
                 self._snap(easting, northing),
                 self.current_area(),
             )
-        if media.get("capturePosition") is None:
-            media["capturePosition"] = [easting, northing]
-            media["correctionM"] = [0, 0]
-        add_view(self.project, room, media_id)
+        for media_id in media_ids:
+            media = find_media(self.project, media_id)
+            if media is None:
+                continue
+            if media.get("capturePosition") is None:
+                media["capturePosition"] = [easting, northing]
+                media["correctionM"] = [0, 0]
+            add_view(self.project, room, media_id)
         self.selected_room = room["id"]
+        self.pending_media = []
         self.selected_media = None
         self.refresh()
         self.schedule_save()
+        self.select_next_unassigned()
+
+    def assign_pending_to_room(self, room: dict) -> None:
+        media_ids = list(self.pending_media) or ([self.selected_media] if self.selected_media else [])
+        if not media_ids:
+            return
+        self.push_undo()
+        for media_id in media_ids:
+            add_view(self.project, room, media_id)
+        self.selected_room = room["id"]
+        self.pending_media = []
+        self.selected_media = None
+        self.refresh()
+        self.schedule_save()
+        self.select_next_unassigned()
+
+    def create_room_here(self) -> None:
+        if not self.project:
+            return
+        media_ids = list(self.pending_media) or ([self.selected_media] if self.selected_media else [])
+        if not media_ids:
+            return
+        media = find_media(self.project, media_ids[0])
+        position = media_position(media) if media else None
+        if not position:
+            self.field_error.config(text="This photo has no GPS. Use Assign photo and click the map.")
+            return
+        self.assign_at(position[0], position[1])
+
+    def select_next_unassigned(self) -> None:
+        if not self.project:
+            return
+        remaining = unassigned_media(self.project)
+        if not remaining:
+            self.pending_media = []
+            if getattr(self, "next_action", None):
+                self.next_action.config(text="No unassigned photos")
+            return
+        self.select_media(remaining[0]["id"], centre=False)
+        self.pending_media = [remaining[0]["id"]]
+        if getattr(self, "next_action", None):
+            self.next_action.config(text="Click a room to attach the selected photo")
 
     def convert_at(self, easting: float, northing: float) -> None:
         from app.project import cell_coords
@@ -735,21 +843,20 @@ class ProjectEditor:
         if not selection or not self.project:
             return
         room = self.project["rooms"][selection[0]]
-        self.selected_room = room["id"]
-        self.selected_media = None
-        self.selected_path = None
-        self.fill_inspector(room)
-        self.refresh_views(room)
-        if room.get("position"):
-            self.app.center_e, self.app.center_n = room["position"]
-            self.app.redraw()
+        self.select_room(room)
 
     def on_unassigned_select(self, _event=None) -> None:
         selection = self.unassigned_list.curselection()
         if not selection or not self.project:
             return
-        media = unassigned_media(self.project)[selection[0]]
-        self.select_media(media["id"], centre=False)
+        unassigned = unassigned_media(self.project)
+        self.pending_media = [unassigned[index]["id"] for index in selection if index < len(unassigned)]
+        if self.pending_media:
+            self.select_media(self.pending_media[0], centre=False)
+            self.pending_media = [unassigned[index]["id"] for index in selection if index < len(unassigned)]
+            if getattr(self, "next_action", None):
+                self.next_action.config(text="Click a highlighted room, or Create room here")
+            self.app.redraw()
 
     def on_view_select(self, _event=None) -> None:
         room = find_room(self.project, self.selected_room) if self.project and self.selected_room else None
@@ -765,6 +872,8 @@ class ProjectEditor:
         if media:
             self.selected_media = media["id"]
             self.show_thumb(media)
+            self.update_compass()
+            self.show_details()
             self.app.redraw()
 
     def fill_inspector(self, room: dict) -> None:
@@ -853,6 +962,7 @@ class ProjectEditor:
         if view is not None:
             set_view_heading(view, heading)
         self._remember_fields()
+        self.update_compass()
         self.schedule_save()
         return True
 
@@ -998,7 +1108,7 @@ class ProjectEditor:
         return None
 
     def object_drag_pending(self) -> bool:
-        return bool(self._drag_armed and (self._room_drag or self._bend_drag or self._end_drag))
+        return bool(self._heading_drag or (self._drag_armed and (self._room_drag or self._bend_drag or self._end_drag)))
 
     def objects_at(self, x: float, y: float) -> list[tuple[str, str]]:
         hits = []
@@ -1132,6 +1242,7 @@ class ProjectEditor:
         thumb = ensure_thumbnail(path, self.cache_dir(), media["id"])
         if not thumb:
             self.thumb_label.config(text=media.get("label") or media["id"], image="")
+            self.update_compass()
             return
         image = Image.open(thumb)
         photo = ImageTk.PhotoImage(image)
@@ -1150,20 +1261,24 @@ class ProjectEditor:
             text="Starting room: " + (start_room["name"] if start_room else "none")
         )
         for room in self.project["rooms"]:
-            cell = room_cell(self.project, room) or "no position"
             mark = "  START" if room["id"] == start else ""
-            self.room_list.insert(tk.END, f"{len(room.get('views') or [])}  {room['name']}{mark}")
+            self.room_list.insert_row(f"{room['name']}{mark}", str(len(room.get("views") or [])), room["id"])
         for media in unassigned_media(self.project):
             flag = "" if media.get("gps") or media.get("capturePosition") else "  (no GPS)"
-            self.unassigned_list.insert(tk.END, f"{media['id']}  {media.get('label') or media['id']}{flag}")
+            self.unassigned_list.insert_row(f"{media.get('label') or media['id']}{flag}", "1", media["id"])
         self.path_list.delete(0, tk.END)
         for path in self.project.get("paths", []):
             way = "two-way" if path.get("bidirectional") else "one-way"
-            start = path.get("from") or "open"
+            start_name = path.get("from") or "open"
             finish = path.get("to") or "open"
-            self.path_list.insert(tk.END, f"{path['id']}  {start}→{finish}  {path.get('type')}  {way}")
+            start_room = find_room(self.project, start_name) if path.get("from") else None
+            end_room = find_room(self.project, finish) if path.get("to") else None
+            label = f"{start_room['name'] if start_room else start_name} → {end_room['name'] if end_room else finish}"
+            self.path_list.insert_row(label, way, path["id"])
             if path["id"] == self.selected_path:
                 self.path_list.selection_set(tk.END)
+        self.restore_list_highlight()
+        self.show_details()
         if self.selected_path and find_path(self.project, self.selected_path) is None:
             self.selected_path = None
         room = find_room(self.project, self.selected_room) if self.selected_room else None
@@ -1254,7 +1369,7 @@ class ProjectEditor:
                         rx, ry, rx + 36 * math.sin(angle), ry - 36 * math.cos(angle), fill="#9ad0ff", width=2
                     )
         start_id = self.project.get("startRoom")
-        assign_mode = self.tool.get() == "assign"
+        assign_mode = self.tool.get() == "assign" or bool(self.pending_media)
         for room in self.project["rooms"]:
             if not room.get("position"):
                 continue
@@ -1329,6 +1444,8 @@ class ProjectEditor:
         self.selected_bend = None
         self.fill_inspector(room)
         self.refresh_views(room)
+        self.restore_list_highlight()
+        self.show_details()
         self.app.redraw()
 
     def select_path(self, path_id: str) -> None:
@@ -1340,6 +1457,8 @@ class ProjectEditor:
         self.active_kind = "path"
         self.selected_bend = None
         self.fill_path_inspector()
+        self.restore_list_highlight()
+        self.show_details()
         self.app.redraw()
 
     def on_path_select(self, _event=None) -> None:
@@ -1990,6 +2109,17 @@ class ProjectEditor:
         if not selection or selection[0] >= len(self._validation_issues):
             return
         issue = self._validation_issues[selection[0]]
+        if issue.get("view") and issue.get("room"):
+            room = find_room(self.project, issue["room"])
+            if room:
+                self.select_room(room)
+                for index, view in enumerate(room.get("views", [])):
+                    if view["id"] == issue["view"]:
+                        self.views_list.selection_clear(0, tk.END)
+                        self.views_list.selection_set(index)
+                        self.on_view_select()
+                        break
+            return
         if issue.get("path"):
             self.select_path(issue["path"])
         elif issue.get("room"):
@@ -1997,7 +2127,15 @@ class ProjectEditor:
             if room:
                 self.select_room(room)
         elif issue.get("media"):
-            self.select_media(issue["media"], centre=True)
+            self.select_media(issue["media"], centre=False)
+
+    def show_validation_results(self) -> None:
+        self.run_validation()
+        self.validation_list.focus_set()
+        if self._validation_issues:
+            self.validation_list.selection_clear(0, tk.END)
+            self.validation_list.selection_set(0)
+            self.validation_list.see(0)
 
     def export_dialog(self) -> None:
         if not self.project or not self.project_path:
@@ -2007,7 +2145,7 @@ class ProjectEditor:
             return
         self.run_validation()
         if export_blocked(self._validation_issues):
-            messagebox.showinfo("Export", "Fix the validation errors before exporting.")
+            self.show_validation_results()
             return
         dialog = tk.Toplevel(self.app.root)
         dialog.title("Export game world")
@@ -2081,3 +2219,130 @@ class ProjectEditor:
         convert_filler_to_room(self.project, list(room["position"]), room.get("area") or self.current_area())
         self.refresh()
         self.schedule_save()
+
+    def restore_list_highlight(self) -> None:
+        if not self.project:
+            return
+        if self.selected_room:
+            for index, room in enumerate(self.project["rooms"]):
+                if room["id"] == self.selected_room:
+                    self.room_list.selection_clear(0, tk.END)
+                    self.room_list.selection_set(index)
+                    self.room_list.see(index)
+                    break
+        if self.selected_path:
+            for index, path in enumerate(self.project.get("paths", [])):
+                if path["id"] == self.selected_path:
+                    self.path_list.selection_clear(0, tk.END)
+                    self.path_list.selection_set(index)
+                    break
+        if self.pending_media:
+            unassigned = unassigned_media(self.project)
+            self.unassigned_list.selection_clear(0, tk.END)
+            for index, media in enumerate(unassigned):
+                if media["id"] in self.pending_media:
+                    self.unassigned_list.selection_set(index)
+
+    def show_details(self) -> None:
+        if not getattr(self, "details_label", None):
+            return
+        if self.selected_view_id:
+            self.details_label.config(text=f"View {self.selected_view_id}")
+        elif self.selected_room:
+            self.details_label.config(text=f"Room {self.selected_room}")
+        elif self.selected_path:
+            self.details_label.config(text=f"Path {self.selected_path}")
+        elif self.selected_media:
+            self.details_label.config(text=f"Photo {self.selected_media}")
+        else:
+            self.details_label.config(text="")
+
+    def update_compass(self) -> None:
+        if not getattr(self, "compass_label", None):
+            return
+        view = self.selected_view()
+        if view is None or view.get("headingDeg") is None:
+            self.compass_label.config(text="")
+            return
+        direction = view.get("direction") or heading_direction(view.get("headingDeg"))
+        self.compass_label.config(text=f"{direction} · {view['headingDeg']:.0f}°")
+
+    def frame_list_item(self, kind: str) -> None:
+        if kind == "room":
+            selection = self.room_list.curselection()
+            if selection and self.project:
+                self.select_room(self.project["rooms"][selection[0]])
+        elif kind == "photo":
+            selection = self.unassigned_list.curselection()
+            if selection and self.project:
+                media = unassigned_media(self.project)[selection[0]]
+                self.select_media(media["id"], centre=False)
+        elif kind == "path":
+            selection = self.path_list.curselection()
+            if selection and self.project:
+                self.select_path(self.project["paths"][selection[0]]["id"])
+        self.app.frame_selection()
+
+    def _heading_anchor(self):
+        if not self.project or not self.selected_view_id:
+            return None
+        media = find_media(self.project, self.selected_media) if self.selected_media else None
+        position = media_position(media) if media else None
+        if position is None and self.selected_room:
+            room = find_room(self.project, self.selected_room)
+            position = room.get("position") if room else None
+        return position
+
+    def begin_heading_drag(self, x: float, y: float) -> bool:
+        if self.tool.get() not in ("pan", "assign"):
+            return False
+        position = self._heading_anchor()
+        view = self.selected_view()
+        if position is None or view is None:
+            return False
+        mx, my = self.app.world_to_screen(position[0], position[1])
+        heading = view.get("headingDeg")
+        if heading is None:
+            dist = ((mx - x) ** 2 + (my - y) ** 2) ** 0.5
+            if dist > 28:
+                return False
+        else:
+            import math
+
+            angle = math.radians(heading)
+            tip_x = mx + 26 * math.sin(angle)
+            tip_y = my - 26 * math.cos(angle)
+            if ((tip_x - x) ** 2 + (tip_y - y) ** 2) ** 0.5 > 14:
+                return False
+        self._heading_drag = True
+        self._drag_undo = False
+        return True
+
+    def drag_heading(self, x: float, y: float) -> bool:
+        if not self._heading_drag:
+            return False
+        position = self._heading_anchor()
+        view = self.selected_view()
+        if position is None or view is None:
+            return True
+        if not self._drag_undo:
+            self.push_undo()
+            self._drag_undo = True
+        mx, my = self.app.world_to_screen(position[0], position[1])
+        import math
+
+        heading = (math.degrees(math.atan2(x - mx, my - y)) + 360.0) % 360.0
+        set_view_heading(view, heading)
+        self.heading_var.set(f"{heading:.1f}")
+        self.update_compass()
+        self.app.schedule_redraw()
+        return True
+
+    def end_heading_drag(self) -> bool:
+        if not self._heading_drag:
+            return False
+        self._heading_drag = False
+        if self._drag_undo:
+            self.schedule_save()
+        self._drag_undo = False
+        return True
