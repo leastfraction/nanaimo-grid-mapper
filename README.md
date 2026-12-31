@@ -1,6 +1,6 @@
 # Nanaimo grid mapper
 
-A game-world mapper for a dark, surreal point-and-click adventure set in Nanaimo, in the vein of Dark Fall or Cosmology of Kyoto.
+A game-world mapper for games set in Nanaimo, most likely old-school point and clicks.
 
 The mapper is an early tool. It places rooms on a local orthophoto map, records original location photos and facing directions, and later exports an engine-neutral JSON world. Game logic is written in the engine.
 
