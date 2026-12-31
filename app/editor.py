@@ -82,6 +82,10 @@ class ProjectEditor:
         self.selected_media = None
         self.selected_path = None
         self.selected_bend = None
+        self.selected_view_id = None
+        self.active_kind = None
+        self._field_snapshot = {}
+        self._drag_armed = False
         self.path_from = None
         self.path_start_point = None
         self.path_bends = []
@@ -176,6 +180,8 @@ class ProjectEditor:
         self.info_rooms.bind("<<ListboxSelect>>", self.on_info_room)
         self.info_paths.bind("<<ListboxSelect>>", self.on_info_path)
         self.info_photos.bind("<<ListboxSelect>>", self.on_info_photo)
+        self.info_convert = ttk.Frame(info)
+        self.info_convert.pack(fill=tk.X)
         self._info_room_ids = []
         self._info_path_ids = []
         self._info_photo_ids = []
@@ -224,7 +230,12 @@ class ProjectEditor:
         ttk.Button(inspector, text="Detach start", command=lambda: self.detach_selected_end("from")).pack(fill=tk.X, pady=1)
         ttk.Button(inspector, text="Detach end", command=lambda: self.detach_selected_end("to")).pack(fill=tk.X, pady=1)
         ttk.Button(inspector, text="Set as starting room", command=self.make_start_room).pack(fill=tk.X, pady=2)
-        ttk.Button(inspector, text="Remove from project", command=self.remove_selected).pack(fill=tk.X)
+        ttk.Button(inspector, text="Unassign view", command=self.unassign_view).pack(fill=tk.X, pady=1)
+        ttk.Button(inspector, text="Remove photo from project", command=self.remove_photo).pack(fill=tk.X, pady=1)
+        ttk.Button(inspector, text="Delete path", command=self.delete_path).pack(fill=tk.X, pady=1)
+        ttk.Button(inspector, text="Delete room", command=self.delete_room).pack(fill=tk.X, pady=1)
+        self.field_error = ttk.Label(inspector, text="", wraplength=240)
+        self.field_error.pack(anchor=tk.W)
         self.start_label = ttk.Label(inspector, text="Starting room: none")
         self.start_label.pack(anchor=tk.W, pady=(4, 0))
 
@@ -233,8 +244,8 @@ class ProjectEditor:
         self.views_list = tk.Listbox(panel, exportselection=False, height=4)
         self.views_list.pack(fill=tk.X)
         self.views_list.bind("<<ListboxSelect>>", self.on_view_select)
-        self.save_label = ttk.Label(panel, text="No project")
-        self.save_label.pack(anchor=tk.W, pady=(6, 0))
+        self.save_label = ttk.Label(self.app.root, text="No project")
+        self.save_label.pack(side=tk.BOTTOM, anchor=tk.W, padx=8)
         ttk.Button(panel, text="Validate", command=self.run_validation).pack(fill=tk.X, pady=(6, 0))
         self.validation_list = tk.Listbox(panel, exportselection=False, height=6)
         self.validation_list.pack(fill=tk.X, pady=2)
@@ -260,14 +271,17 @@ class ProjectEditor:
         file_menu.insert_command(5, label="Validate project", command=self.run_validation)
         file_menu.insert_command(6, label="Export game world…", command=self.export_dialog)
         file_menu.insert_separator(7)
-        self.app.root.bind("<Control-z>", self.undo)
-        self.app.root.bind("<Control-y>", self.redo)
+        self.app.canvas.bind("<Control-z>", self.undo)
+        self.app.canvas.bind("<Control-y>", self.redo)
         self.app.root.bind("<Control-s>", lambda _e: self.save_now())
-        self.app.root.bind("<Escape>", lambda _e: self.cancel_draft())
-        self.app.root.bind("<Return>", self.finish_open_path)
-        self.app.root.bind("<Delete>", self.on_delete)
-        self.app.root.bind("<BackSpace>", self.on_backspace)
+        self.app.root.bind("<Escape>", self.on_escape)
+        self.app.canvas.bind("<Return>", self.finish_open_path)
+        self.app.canvas.bind("<Delete>", self.on_delete)
+        self.app.canvas.bind("<BackSpace>", self.on_backspace)
         self.app.canvas.bind("<Double-Button-1>", self.on_double_click)
+        for widget_name in ("name_var",):
+            pass
+        self.app.root.after(0, self._bind_field_commits)
 
     def _enable_drop(self) -> None:
         try:
@@ -294,7 +308,27 @@ class ProjectEditor:
         folder = filedialog.askdirectory(title="Choose a project folder")
         if not folder:
             return
-        self.project_path = os.path.join(folder, "world.project.json")
+        dest = os.path.join(folder, "world.project.json")
+        if os.path.isfile(dest):
+            choice = messagebox.askyesnocancel(
+                "Project exists",
+                "This folder already has a project. Open the existing project?",
+            )
+            if choice is None:
+                return
+            if choice:
+                self._flush_pending()
+                self.load_from(dest)
+                return
+            folder = filedialog.askdirectory(title="Choose another folder")
+            if not folder:
+                return
+            dest = os.path.join(folder, "world.project.json")
+            if os.path.isfile(dest):
+                messagebox.showinfo("Project exists", "That folder already has a project. Open it or choose another folder.")
+                return
+        self._flush_pending()
+        self.project_path = dest
         self.project = new_project()
         self._undo.clear()
         self._redo.clear()
@@ -310,7 +344,9 @@ class ProjectEditor:
         self.load_from(path)
 
     def load_from(self, path: str) -> None:
+        self._flush_pending()
         self.project = load_project(path)
+        self.app.sync_grid_from_project(self.project)
         self.project_path = path
         self.app.apply_view_settings(self.project)
         self._undo.clear()
@@ -345,7 +381,7 @@ class ProjectEditor:
             self.path_start_point = None
         count = len(self.path_bends)
         if self.drawing_path():
-            self.path_status.config(text=f"{count} bend(s). Ctrl+Z removes the last node. Enter finishes an open end.")
+            self.path_status.config(text=f"{count} bend(s). Undo last point removes the last node. Enter finishes an open end.")
         else:
             self.path_status.config(text="Path drawing cancelled.")
         self.app.redraw()
@@ -376,7 +412,7 @@ class ProjectEditor:
     def schedule_save(self) -> None:
         if self._autosave_job is not None:
             self.app.root.after_cancel(self._autosave_job)
-        self.save_label.config(text="Unsaved")
+        self.save_label.config(text="Editing")
         self._autosave_job = self.app.root.after(AUTOSAVE_MS, self.save_now)
 
     def save_now(self) -> None:
@@ -385,7 +421,15 @@ class ProjectEditor:
             return
         if not self.project or not self.project_path:
             return
-        save_project(self.project_path, self.project)
+        if not self.commit_fields():
+            self.save_label.config(text="Save failed")
+            return
+        self.save_label.config(text="Saving…")
+        try:
+            save_project(self.project_path, self.project)
+        except OSError:
+            self.save_label.config(text="Save failed")
+            return
         self.save_label.config(text="Saved")
 
     def cache_dir(self) -> str:
@@ -455,9 +499,18 @@ class ProjectEditor:
         media = find_media(self.project, media_id)
         if media is None:
             return
+        self.commit_fields()
         self.selected_media = media_id
         room = room_for_media(self.project, media_id)
         self.selected_room = room["id"] if room else None
+        self.selected_path = None
+        self.active_kind = "view" if room else "photo"
+        self.selected_view_id = None
+        if room:
+            for view in room["views"]:
+                if view["media"] == media_id:
+                    self.selected_view_id = view["id"]
+                    break
         if room:
             self.notebook.select(0)
             index = self.project["rooms"].index(room)
@@ -489,14 +542,25 @@ class ProjectEditor:
     def handle_click(self, x: float, y: float) -> bool:
         if not self.project:
             return False
-        media = self.marker_at(x, y)
-        if media is not None and self.tool.get() in ("pan", "assign"):
-            self.select_media(media["id"], centre=False)
-            if self.tool.get() == "assign":
-                self.selected_media = media["id"]
-            return True
         easting, northing = self.app.screen_to_world(x, y)
+        if self.tool.get() == "assign":
+            room = self.room_near(easting, northing)
+            if room is not None:
+                self.assign_at(easting, northing)
+                return True
+        media = self.marker_at(x, y)
+        if media is not None and self.tool.get() == "pan":
+            hits = self.objects_at(x, y)
+            if len(hits) > 1:
+                self.choose_overlap(hits)
+                return True
+            self.select_media(media["id"], centre=False)
+            return True
         if self.tool.get() == "pan":
+            hits = self.objects_at(x, y)
+            if len(hits) > 1:
+                self.choose_overlap(hits)
+                return True
             room = self.room_near(easting, northing)
             if room is not None:
                 self.select_room(room)
@@ -535,9 +599,9 @@ class ProjectEditor:
     def _snap(self, easting: float, northing: float) -> list[float]:
         if not self.snap_cells.get():
             return [easting, northing]
-        grid = self.project["grid"]
-        q, r = point_to_hex(easting, northing, grid["cellSizeM"], grid["originE"], grid["originN"])
-        return list(hex_centre(q, r, grid["cellSizeM"], grid["originE"], grid["originN"]))
+        from app.project import cell_centre_of, cell_coords
+
+        return list(cell_centre_of(self.project, cell_coords(self.project, easting, northing)))
 
     def place_at(self, easting: float, northing: float) -> None:
         name = simpledialog.askstring("Place room", "Room name:", parent=self.app.root)
@@ -599,13 +663,12 @@ class ProjectEditor:
         self.schedule_save()
 
     def convert_at(self, easting: float, northing: float) -> None:
-        grid = self.project["grid"]
-        cell = point_to_hex(easting, northing, grid["cellSizeM"], grid["originE"], grid["originN"])
+        from app.project import cell_coords
+
+        cell = cell_coords(self.project, easting, northing)
         room = None
         for item in self.project["rooms"]:
-            if item.get("position") and point_to_hex(
-                item["position"][0], item["position"][1], grid["cellSizeM"], grid["originE"], grid["originN"]
-            ) == cell:
+            if item.get("position") and cell_coords(self.project, item["position"][0], item["position"][1]) == cell:
                 room = item
                 break
         self.push_undo()
@@ -653,18 +716,23 @@ class ProjectEditor:
         if not selection or not self.project:
             return
         media = unassigned_media(self.project)[selection[0]]
-        self.select_media(media["id"], centre=True)
+        self.select_media(media["id"], centre=False)
 
     def on_view_select(self, _event=None) -> None:
         room = find_room(self.project, self.selected_room) if self.project and self.selected_room else None
         selection = self.views_list.curselection()
         if not room or not selection:
             return
+        self.commit_fields()
         view = room["views"][selection[0]]
+        self.selected_view_id = view["id"]
+        self.active_kind = "view"
         self.heading_var.set("" if view.get("headingDeg") is None else str(view["headingDeg"]))
         media = find_media(self.project, view["media"])
         if media:
-            self.select_media(media["id"], centre=True)
+            self.selected_media = media["id"]
+            self.show_thumb(media)
+            self.app.redraw()
 
     def fill_inspector(self, room: dict) -> None:
         self.name_var.set(room.get("name") or "")
@@ -674,20 +742,108 @@ class ProjectEditor:
                 area_name = area["name"]
         self.area_var.set(area_name)
         self.fast_var.set(room.get("fast_travel") or "none")
-        if room.get("views"):
+        view = self.selected_view(room)
+        if view:
+            heading = view.get("headingDeg")
+            self.heading_var.set("" if heading is None else str(heading))
+        elif room.get("views"):
             heading = room["views"][0].get("headingDeg")
             self.heading_var.set("" if heading is None else str(heading))
+        self._remember_fields()
         if room.get("elevationSource") == "manual" and room.get("elevationM") is not None:
             self.elevation_var.set(str(room["elevationM"]))
         else:
             self.elevation_var.set("")
 
     def apply_inspector(self) -> None:
-        if self.project and self.selected_path and not self.selected_room:
-            self.apply_path_inspector()
-            return
-        if not self.project or not self.selected_room:
-            return
+        self.commit_fields()
+
+    def commit_fields(self) -> bool:
+        if not self.project:
+            return True
+        if self.active_kind == "path" and self.selected_path:
+            return self._commit_path_fields()
+        if not self.selected_room:
+            return True
+        room = find_room(self.project, self.selected_room)
+        if room is None:
+            return True
+        name = self.name_var.get().strip()
+        if not name:
+            self.field_error.config(text="Enter a room name.")
+            return False
+        heading_text = self.heading_var.get().strip()
+        heading = None
+        if heading_text:
+            try:
+                heading = float(heading_text)
+            except ValueError:
+                self.field_error.config(text="Heading must be a number of degrees.")
+                return False
+        elevation_text = self.elevation_var.get().strip()
+        elevation = None
+        if elevation_text:
+            try:
+                elevation = float(elevation_text)
+            except ValueError:
+                self.field_error.config(text="Elevation must be a number of metres.")
+                return False
+        self.field_error.config(text="")
+        changed = (
+            name != (room.get("name") or "")
+            or self.fast_var.get() != (room.get("fast_travel") or "none")
+            or elevation_text != self._field_snapshot.get("elevation", "")
+            or heading_text != self._field_snapshot.get("heading", "")
+            or self.area_var.get() != self._field_snapshot.get("area", "")
+        )
+        if not changed:
+            return True
+        self.push_undo()
+        room["name"] = name
+        for area in self.project["areas"]:
+            if area["name"] == self.area_var.get() or area["id"] == self.area_var.get():
+                room["area"] = area["id"]
+        if self.fast_var.get() in FAST_TRAVEL_MODES:
+            if self.project.get("startRoom") == room["id"] and self.fast_var.get() == "fast_travel_only":
+                self._undo.pop()
+                self.field_error.config(text="The starting room cannot be fast-travel only.")
+                return False
+            room["fast_travel"] = self.fast_var.get()
+        if elevation_text == "":
+            if room.get("elevationSource") == "manual":
+                room.pop("elevationM", None)
+                room.pop("elevationSource", None)
+        else:
+            room["elevationM"] = elevation
+            room["elevationSource"] = "manual"
+        view = self.selected_view(room)
+        if view is not None:
+            set_view_heading(view, heading)
+        self._remember_fields()
+        self.schedule_save()
+        return True
+
+    def _commit_path_fields(self) -> bool:
+        path = find_path(self.project, self.selected_path)
+        if path is None:
+            return True
+        exit_label = self.exit_label_var.get().strip() or None
+        return_label = self.return_label_var.get().strip() or None
+        if (
+            (path.get("type") or "trail") == (self.path_type.get().strip() or "trail")
+            and bool(path.get("bidirectional")) == bool(self.path_two_way.get())
+            and path.get("exitLabel") == exit_label
+            and path.get("returnLabel") == return_label
+        ):
+            return True
+        self.push_undo()
+        path["type"] = self.path_type.get().strip() or "trail"
+        path["bidirectional"] = bool(self.path_two_way.get())
+        path["exitLabel"] = exit_label
+        path["returnLabel"] = return_label
+        refresh_path_metrics(self.project, path)
+        self.schedule_save()
+        return True
         room = find_room(self.project, self.selected_room)
         if room is None:
             return
@@ -749,6 +905,157 @@ class ProjectEditor:
                 return
         self.push_undo()
         set_start_room(self.project, room["id"])
+        self.refresh()
+        self.schedule_save()
+
+    def selected_view(self, room: dict | None = None):
+        room = room or (find_room(self.project, self.selected_room) if self.project and self.selected_room else None)
+        if not room:
+            return None
+        for view in room.get("views", []):
+            if view["id"] == self.selected_view_id:
+                return view
+        return None
+
+    def _remember_fields(self) -> None:
+        self._field_snapshot = {
+            "name": self.name_var.get(),
+            "area": self.area_var.get(),
+            "heading": self.heading_var.get(),
+            "elevation": self.elevation_var.get(),
+        }
+
+    def _bind_field_commits(self) -> None:
+        def walk(widget):
+            if widget.winfo_class() in {"Entry", "TEntry", "Spinbox", "TSpinbox"}:
+                widget.bind("<Return>", lambda _e: self.commit_fields(), add="+")
+                widget.bind("<FocusOut>", lambda _e: self.commit_fields(), add="+")
+            for child in widget.winfo_children():
+                walk(child)
+
+        walk(self.app.root)
+
+    def _flush_pending(self) -> None:
+        if self.project:
+            self.commit_fields()
+            if self.project_path:
+                self.save_now()
+
+    def on_escape(self, _event=None):
+        if self.app.focus_is_text():
+            self.name_var.set(self._field_snapshot.get("name", self.name_var.get()))
+            self.heading_var.set(self._field_snapshot.get("heading", self.heading_var.get()))
+            self.elevation_var.set(self._field_snapshot.get("elevation", self.elevation_var.get()))
+            self.field_error.config(text="")
+            return "break"
+        self.cancel_draft()
+        return "break"
+
+    def selection_position(self):
+        if not self.project:
+            return None
+        if self.selected_room:
+            room = find_room(self.project, self.selected_room)
+            if room and room.get("position"):
+                return list(room["position"])
+        if self.selected_media:
+            media = find_media(self.project, self.selected_media)
+            if media:
+                return media_position(media)
+        return None
+
+    def object_drag_pending(self) -> bool:
+        return bool(self._drag_armed and (self._room_drag or self._bend_drag or self._end_drag))
+
+    def objects_at(self, x: float, y: float) -> list[tuple[str, str]]:
+        hits = []
+        media = self.marker_at(x, y)
+        if media:
+            hits.append(("photo", media["id"]))
+        easting, northing = self.app.screen_to_world(x, y)
+        room = self.room_near(easting, northing)
+        if room:
+            hits.append(("room", room["id"]))
+        path = self.path_at(x, y)
+        if path:
+            hits.append(("path", path["id"]))
+        return hits
+
+    def choose_overlap(self, hits: list[tuple[str, str]]) -> None:
+        labels = [f"{kind} {item_id}" for kind, item_id in hits]
+        choice = simpledialog.askstring("Choose object", "Overlapping: " + ", ".join(labels) + "\nType one id:", parent=self.app.root)
+        if not choice:
+            return
+        for kind, item_id in hits:
+            if item_id == choice.strip() or f"{kind} {item_id}" == choice.strip():
+                if kind == "photo":
+                    self.select_media(item_id, centre=False)
+                elif kind == "room":
+                    room = find_room(self.project, item_id)
+                    if room:
+                        self.select_room(room)
+                else:
+                    self.select_path(item_id)
+                return
+
+    def unassign_view(self) -> None:
+        if not self.project or not self.selected_view_id or not self.selected_room:
+            return
+        room = find_room(self.project, self.selected_room)
+        if room is None:
+            return
+        self.push_undo()
+        room["views"] = [view for view in room["views"] if view["id"] != self.selected_view_id]
+        self.selected_view_id = None
+        self.selected_media = None
+        self.refresh()
+        self.schedule_save()
+
+    def remove_photo(self) -> None:
+        if not self.project or not self.selected_media:
+            return
+        if not messagebox.askyesno("Remove photo", "Remove this photo from the project? The file stays on disk."):
+            return
+        self.push_undo()
+        media_id = self.selected_media
+        self.project["media"] = [item for item in self.project["media"] if item["id"] != media_id]
+        for room in self.project["rooms"]:
+            room["views"] = [view for view in room.get("views", []) if view.get("media") != media_id]
+        self.selected_media = None
+        self.selected_view_id = None
+        self.refresh()
+        self.schedule_save()
+
+    def delete_path(self) -> None:
+        if not self.project or not self.selected_path:
+            return
+        if not messagebox.askyesno("Delete path", f"Delete path {self.selected_path}?"):
+            return
+        self.push_undo()
+        remove_path(self.project, self.selected_path)
+        self.selected_path = None
+        self.active_kind = None
+        self.refresh()
+        self.schedule_save()
+
+    def delete_room(self) -> None:
+        if not self.project or not self.selected_room:
+            return
+        room = find_room(self.project, self.selected_room)
+        if room is None:
+            return
+        views = len(room.get("views") or [])
+        paths = sum(1 for path in self.project.get("paths", []) if path.get("from") == room["id"] or path.get("to") == room["id"])
+        if not messagebox.askyesno(
+            "Delete room",
+            f"Delete {room['name']}? It has {views} view(s) and {paths} path(s).",
+        ):
+            return
+        self.push_undo()
+        remove_room(self.project, room["id"])
+        self.selected_room = None
+        self.selected_path = None
+        self.active_kind = None
         self.refresh()
         self.schedule_save()
 
@@ -886,11 +1193,15 @@ class ProjectEditor:
 
         grid = self.project["grid"]
         canvas = self.app.canvas
-        for q, r in derived_filler_cells(self.project):
-            easting, northing = hex_centre(q, r, grid["cellSizeM"], grid["originE"], grid["originN"])
+        from app.project import cell_centre_of
+
+        for cell in derived_filler_cells(self.project):
+            easting, northing = cell_centre_of(self.project, cell)
             x, y = self.app.world_to_screen(easting, northing)
             canvas.create_oval(x - 3, y - 3, x + 3, y + 3, outline=FILLER_COLOUR)
+        self.draw_paths()
         start_id = self.project.get("startRoom")
+        assign_mode = self.tool.get() == "assign"
         for room in self.project["rooms"]:
             if not room.get("position"):
                 continue
@@ -900,7 +1211,11 @@ class ProjectEditor:
                 canvas.create_oval(x - 11, y - 11, x + 11, y + 11, fill="#7CFF6B", outline="#102010", width=2)
                 canvas.create_text(x, y - 22, text="START", fill="#eaffea", anchor=tk.S)
             else:
-                canvas.create_oval(x - 6, y - 6, x + 6, y + 6, fill=ROOM_COLOUR, outline="#141414")
+                outline = "#7CFF6B" if assign_mode else "#141414"
+                width = 3 if room["id"] == self.selected_room else 1
+                canvas.create_oval(x - 6, y - 6, x + 6, y + 6, fill=ROOM_COLOUR, outline=outline, width=width)
+            if room["id"] == self.selected_room:
+                canvas.create_oval(x - 14, y - 14, x + 14, y + 14, outline="#ffe08a", width=2)
             canvas.create_text(x + 10, y - 10, text=room["name"], fill="#ffe1ae", anchor=tk.SW)
         assigned = set()
         for room in self.project["rooms"]:
@@ -949,22 +1264,27 @@ class ProjectEditor:
                     fill="#ffffff",
                     anchor=tk.NW,
                 )
-        self.draw_paths()
         self.draw_measure()
 
     def select_room(self, room: dict) -> None:
+        self.commit_fields()
         self.selected_room = room["id"]
         self.selected_media = None
         self.selected_path = None
+        self.selected_view_id = None
+        self.active_kind = "room"
         self.selected_bend = None
         self.fill_inspector(room)
         self.refresh_views(room)
         self.app.redraw()
 
     def select_path(self, path_id: str) -> None:
+        self.commit_fields()
         self.selected_path = path_id
         self.selected_room = None
         self.selected_media = None
+        self.selected_view_id = None
+        self.active_kind = "path"
         self.selected_bend = None
         self.fill_path_inspector()
         self.app.redraw()
@@ -1085,6 +1405,10 @@ class ProjectEditor:
             messagebox.showinfo("Draw path", str(error))
             return
         self.selected_path = path["id"]
+        self.selected_room = None
+        self.selected_media = None
+        self.selected_view_id = None
+        self.active_kind = "path"
         chain_room = to_id if self.chain_paths.get() else None
         self.path_from = chain_room
         self.path_start_point = None
@@ -1200,6 +1524,7 @@ class ProjectEditor:
                 self.select_room(room)
                 self._room_drag = room["id"]
                 self._drag_undo = False
+                self._drag_armed = True
                 return True
         return False
 
@@ -1291,8 +1616,16 @@ class ProjectEditor:
         self.schedule_save()
 
     def on_delete(self, _event=None):
-        if self.selected_path or self.selected_room or self.selected_media:
-            self.remove_selected()
+        if self.app.focus_is_text():
+            return None
+        if self.active_kind == "path" and self.selected_path:
+            self.delete_path()
+            return "break"
+        if self.active_kind == "room" and self.selected_room:
+            self.delete_room()
+            return "break"
+        if self.active_kind in {"photo", "view"} and self.selected_media:
+            self.remove_photo()
             return "break"
         self.app.delete_selected_focus()
         return "break"
@@ -1405,6 +1738,10 @@ class ProjectEditor:
         return None
 
     def grid_kind(self) -> str:
+        if self.project:
+            from app.project import grid_kind
+
+            return grid_kind(self.project)
         return self.app.grid_type.get() if getattr(self.app, "grid_type", None) else "hex"
 
     def rebuild_path_index(self) -> None:
@@ -1494,9 +1831,28 @@ class ProjectEditor:
 
         self.info_rooms.delete(0, tk.END)
         self._info_room_ids = []
+        for child in self.info_convert.winfo_children():
+            child.destroy()
         for room in rooms:
             self.info_rooms.insert(tk.END, f"Room  {room['id']}  {room['name']}")
             self._info_room_ids.append(room["id"])
+            ttk.Button(
+                self.info_convert,
+                text=f"Convert {room['name']} to filler",
+                command=lambda room_id=room["id"]: self.convert_named_room(room_id),
+            ).pack(fill=tk.X)
+        for room in self.project.get("inactiveRooms", []):
+            if not room.get("position"):
+                continue
+            from app.project import cell_coords
+
+            if cell_coords(self.project, room["position"][0], room["position"][1]) != cell:
+                continue
+            ttk.Button(
+                self.info_convert,
+                text=f"Restore {room['name']}",
+                command=lambda room_id=room["id"]: self.restore_named_room(room_id),
+            ).pack(fill=tk.X)
 
         self.info_paths.delete(0, tk.END)
         self._info_path_ids = []
@@ -1585,6 +1941,8 @@ class ProjectEditor:
         if not self.project or not self.project_path:
             messagebox.showinfo("Export", "Open a project first.")
             return
+        if not self.commit_fields():
+            return
         self.run_validation()
         if export_blocked(self._validation_issues):
             messagebox.showinfo("Export", "Fix the validation errors before exporting.")
@@ -1635,3 +1993,29 @@ class ProjectEditor:
         ttk.Button(dialog, text="Preview", command=refresh_preview).pack(fill=tk.X, padx=8, pady=2)
         ttk.Button(dialog, text="Export", command=do_export).pack(fill=tk.X, padx=8, pady=(2, 8))
         refresh_preview()
+
+    def convert_named_room(self, room_id: str) -> None:
+        if not self.project:
+            return
+        room = find_room(self.project, room_id)
+        if room is None:
+            return
+        if self.project.get("startRoom") == room_id:
+            messagebox.showinfo("Starting room", "Choose another starting room before converting this one to filler.")
+            return
+        self.push_undo()
+        convert_room_to_filler(self.project, room_id)
+        self.selected_room = None
+        self.refresh()
+        self.schedule_save()
+
+    def restore_named_room(self, room_id: str) -> None:
+        if not self.project:
+            return
+        room = next((item for item in self.project.get("inactiveRooms", []) if item["id"] == room_id), None)
+        if room is None or not room.get("position"):
+            return
+        self.push_undo()
+        convert_filler_to_room(self.project, list(room["position"]), room.get("area") or self.current_area())
+        self.refresh()
+        self.schedule_save()

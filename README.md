@@ -175,7 +175,9 @@ Original orthophotos, generated tiles, location photos and working projects stay
 python -m unittest discover -s tests -v
 ```
 
-The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, assigning photos into room views, path bearings and length, one-way and two-way paths, open and loop paths, attaching and detaching loose ends, path-node undo, the cell lookup used by Info, the export schema, renamed-copy safety, validation rules, posterize output, contour cache building, elevation interpolation, and manual elevation override. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
+The tests build a small synthetic orthophoto set, run the tiler, and check tile placement, coordinates, the hex grid, focus-rectangle save and undo, overlapping focus areas, and `--dry-run`. They also check project save and load, EXIF GPS and heading on generated JPEGs, HEIC when pillow-heif is installed, HTML import, assigning photos into room views, path bearings and length, one-way and two-way paths, open and loop paths, attaching and detaching loose ends, path-node undo, the cell lookup used by Info, the export schema, renamed-copy safety, validation rules, posterize output, contour cache building, elevation interpolation, and manual elevation override. Review regressions cover typing in a name field, the selected view heading, save without Apply, the new-project overwrite guard, one project grid, and export after a room is converted to filler.
+
+Keyboard commands for zoom, delete and contours apply when the map has focus. Type normally in name and heading fields. Save commits the field you are editing. The viewer tests need a display. On Linux without a desktop, run them under Xvfb:
 
 ```
 xvfb-run -a python -m unittest discover -s tests -v

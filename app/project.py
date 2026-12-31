@@ -106,15 +106,43 @@ def cell_size(project: dict) -> float:
     return float(project["grid"]["cellSizeM"])
 
 
+def grid_kind(project: dict) -> str:
+    kind = (project.get("grid") or {}).get("type") or "hex"
+    return "square" if kind == "square" else "hex"
+
+
+def cell_coords(project: dict, easting: float, northing: float) -> tuple[int, int]:
+    grid = project["grid"]
+    size = cell_size(project)
+    if grid_kind(project) == "square":
+        from app.grid import square_cell
+
+        return square_cell(easting, northing, size, grid["originE"], grid["originN"])
+    return point_to_hex(easting, northing, size, grid["originE"], grid["originN"])
+
+
+def cell_id_at(project: dict, easting: float, northing: float) -> str:
+    a, b = cell_coords(project, easting, northing)
+    if grid_kind(project) == "square":
+        return f"sq:{a},{b}"
+    return f"hex:{a},{b}"
+
+
+def cell_centre_of(project: dict, cell: tuple[int, int]) -> tuple[float, float]:
+    grid = project["grid"]
+    size = cell_size(project)
+    if grid_kind(project) == "square":
+        from app.grid import square_centre
+
+        return square_centre(cell[0], cell[1], size, grid["originE"], grid["originN"])
+    return hex_centre(cell[0], cell[1], size, grid["originE"], grid["originN"])
+
+
 def room_cell(project: dict, room: dict) -> str | None:
     position = room.get("position")
     if not position:
         return None
-    grid = project["grid"]
-    q, r = point_to_hex(
-        position[0], position[1], cell_size(project), grid["originE"], grid["originN"]
-    )
-    return f"hex:{q},{r}"
+    return cell_id_at(project, position[0], position[1])
 
 
 def add_media_from_file(project: dict, source: str, stored_path: str | None = None) -> dict:
@@ -264,60 +292,55 @@ def convert_room_to_filler(project: dict, room_id: str) -> None:
 
 
 def convert_filler_to_room(project: dict, position: list[float], area: str) -> dict:
-    grid = project["grid"]
-    q, r = point_to_hex(position[0], position[1], cell_size(project), grid["originE"], grid["originN"])
-    centre = list(hex_centre(q, r, cell_size(project), grid["originE"], grid["originN"]))
+    cell = cell_coords(project, position[0], position[1])
+    centre = list(cell_centre_of(project, cell))
     # Restore an inactive room that was converted from this cell, if one exists.
     for index, room in enumerate(project.get("inactiveRooms", [])):
-        if room.get("position") and point_to_hex(
-            room["position"][0], room["position"][1], cell_size(project), grid["originE"], grid["originN"]
-        ) == (q, r):
+        if room.get("position") and cell_coords(project, room["position"][0], room["position"][1]) == cell:
             project["inactiveRooms"].pop(index)
             project["rooms"].append(room)
             project["filler"] = [
                 item
                 for item in project.get("filler", [])
-                if point_to_hex(item["position"][0], item["position"][1], cell_size(project), grid["originE"], grid["originN"])
-                != (q, r)
+                if cell_coords(project, item["position"][0], item["position"][1]) != cell
             ]
             return room
     project["filler"] = [
         item
         for item in project.get("filler", [])
-        if point_to_hex(item["position"][0], item["position"][1], cell_size(project), grid["originE"], grid["originN"])
-        != (q, r)
+        if cell_coords(project, item["position"][0], item["position"][1]) != cell
     ]
     return place_room(project, f"Room {project['nextRoomNumber']}", centre, area)
 
 
 def derived_filler_cells(project: dict) -> set[tuple[int, int]]:
-    grid = project["grid"]
     occupied = set()
     generators = set()
     for room in project["rooms"]:
         if not room.get("position"):
             continue
-        cell = point_to_hex(
-            room["position"][0], room["position"][1], cell_size(project), grid["originE"], grid["originN"]
-        )
+        cell = cell_coords(project, room["position"][0], room["position"][1])
         occupied.add(cell)
         if room.get("fast_travel") != "fast_travel_only":
             generators.add(cell)
     filler = set()
     from app.grid import hex_neighbours
 
-    for q, r in generators:
-        for nq, nr in hex_neighbours(q, r):
-            if (nq, nr) not in occupied:
-                filler.add((nq, nr))
+    square = grid_kind(project) == "square"
+    for a, b in generators:
+        if square:
+            neighbours = ((a + 1, b), (a - 1, b), (a, b + 1), (a, b - 1))
+        else:
+            neighbours = hex_neighbours(a, b)
+        for neighbour in neighbours:
+            if neighbour not in occupied:
+                filler.add(neighbour)
     for item in project.get("filler", []):
-        filler.add(
-            point_to_hex(item["position"][0], item["position"][1], cell_size(project), grid["originE"], grid["originN"])
-        )
+        filler.add(cell_coords(project, item["position"][0], item["position"][1]))
     from app.paths import cells_crossed_by_path
 
     for path in project.get("paths", []):
-        filler.update(cells_crossed_by_path(project, path, "hex"))
+        filler.update(cells_crossed_by_path(project, path, grid_kind(project)))
     return filler - occupied
 
 

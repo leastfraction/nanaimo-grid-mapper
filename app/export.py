@@ -55,9 +55,9 @@ def _map_xy(extent, easting: float, northing: float) -> list[float]:
 def _cell_id(project: dict, position) -> str | None:
     if not position:
         return None
-    grid = project["grid"]
-    q, r = point_to_hex(position[0], position[1], grid["cellSizeM"], grid["originE"], grid["originN"])
-    return f"hex:{q},{r}"
+    from app.project import cell_id_at
+
+    return cell_id_at(project, position[0], position[1])
 
 
 def build_game_world(
@@ -71,7 +71,12 @@ def build_game_world(
     rooms_out = []
     exits_by_room: dict[str, list] = {room["id"]: [] for room in project["rooms"]}
     paths_out = []
+    active_ids = {room["id"] for room in project["rooms"]}
     for path in project.get("paths", []):
+        if path.get("from") and path["from"] not in active_ids:
+            continue
+        if path.get("to") and path["to"] not in active_ids:
+            continue
         points = path_points(project, path)
         paths_out.append(
             {
@@ -160,7 +165,10 @@ def build_game_world(
             }
         )
 
-    filler = [f"hex:{q},{r}" for q, r in sorted(derived_filler_cells(project))]
+    from app.project import grid_kind
+
+    prefix = "sq" if grid_kind(project) == "square" else "hex"
+    filler = [f"{prefix}:{a},{b}" for a, b in sorted(derived_filler_cells(project))]
     return {
         "format": EXPORT_FORMAT,
         "schemaVersion": EXPORT_SCHEMA,
